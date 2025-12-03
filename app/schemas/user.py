@@ -73,6 +73,12 @@ class GoogleAuthRequest(BaseModel):
     redirect_uri: Optional[str] = Field(None, description="Redirect URI used in OAuth flow")
 
 
+class SpotifyAuthRequest(BaseModel):
+    """Schema for Spotify OAuth authentication."""
+    code: str = Field(..., description="Authorization code from Spotify OAuth flow")
+    redirect_uri: Optional[str] = Field(None, description="Redirect URI used in OAuth flow")
+
+
 class TokenResponse(BaseModel):
     """Schema for authentication token response."""
     access_token: str

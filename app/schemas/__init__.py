@@ -7,6 +7,7 @@ from app.schemas.user import (
     TokenResponse,
     TokenRefreshRequest,
     GoogleAuthRequest,
+    SpotifyAuthRequest,
 )
 from app.schemas.chat import (
     ChatCreate,
@@ -61,6 +62,7 @@ __all__ = [
     "TokenResponse",
     "TokenRefreshRequest",
     "GoogleAuthRequest",
+    "SpotifyAuthRequest",
     "ChatCreate",
     "ChatResponse",
     "ChatListResponse",

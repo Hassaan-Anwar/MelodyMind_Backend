@@ -1,6 +1,7 @@
 """
 Authentication routes for user registration, login, and OAuth.
 """
+import base64
 import hashlib
 from datetime import datetime, timedelta, timezone
 
@@ -14,6 +15,7 @@ from app.models.refresh_token import RefreshToken
 from app.models.user import User
 from app.schemas.user import (
     GoogleAuthRequest,
+    SpotifyAuthRequest,
     TokenRefreshRequest,
     TokenResponse,
     UserCreate,
@@ -22,6 +24,7 @@ from app.schemas.user import (
 )
 from app.services.auth import AuthService
 from app.services.google_oauth import GoogleOAuthService
+from app.services.spotify import SpotifyService, get_spotify_service
 from app.utils.dependencies import get_current_user
 from app.utils.logger import get_logger
 
@@ -176,6 +179,130 @@ async def google_auth(
     access_token, refresh_token = await _create_and_store_tokens(db, user)
     
     logger.info("User authenticated via Google", user_id=str(user.id))
+    
+    return _create_token_response(user, access_token, refresh_token)
+
+
+@router.post("/spotify", response_model=TokenResponse)
+async def spotify_auth(
+    auth_data: SpotifyAuthRequest,
+    db: AsyncSession = Depends(get_db),
+) -> TokenResponse:
+    """
+    Authenticate with Spotify OAuth.
+    
+    Accepts an authorization code from the Spotify OAuth flow.
+    Creates a new user or logs in existing user linked to the Spotify account.
+    Also stores Spotify tokens for playlist export functionality.
+    """
+    import httpx
+    from app.utils.encryption import encrypt_token
+    
+    # Use provided redirect_uri or default
+    redirect_uri = auth_data.redirect_uri
+    if not redirect_uri:
+        redirect_uri = settings.spotify_redirect_uri
+    
+    # Exchange code for tokens
+    try:
+        async with httpx.AsyncClient() as client:
+            # Prepare token request
+            auth_header = base64.b64encode(
+                f"{settings.spotify_client_id}:{settings.spotify_client_secret}".encode()
+            ).decode()
+            
+            response = await client.post(
+                "https://accounts.spotify.com/api/token",
+                data={
+                    "grant_type": "authorization_code",
+                    "code": auth_data.code,
+                    "redirect_uri": redirect_uri,
+                },
+                headers={
+                    "Authorization": f"Basic {auth_header}",
+                    "Content-Type": "application/x-www-form-urlencoded",
+                },
+            )
+            
+            if response.status_code != 200:
+                logger.error("Spotify token exchange failed", status=response.status_code, body=response.text)
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="Failed to exchange Spotify authorization code",
+                )
+            
+            token_data = response.json()
+            spotify_access_token = token_data["access_token"]
+            spotify_refresh_token = token_data["refresh_token"]
+            expires_in = token_data["expires_in"]
+            
+            # Get user profile from Spotify
+            profile_response = await client.get(
+                "https://api.spotify.com/v1/me",
+                headers={"Authorization": f"Bearer {spotify_access_token}"},
+            )
+            
+            if profile_response.status_code != 200:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="Failed to get Spotify user profile",
+                )
+            
+            profile = profile_response.json()
+            spotify_user_id = profile["id"]
+            email = profile.get("email")
+            display_name = profile.get("display_name", spotify_user_id)
+            
+            if not email:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="Spotify account does not have an email. Please use a Spotify account with email access.",
+                )
+    
+    except httpx.RequestError as e:
+        logger.error("Spotify API request failed", error=str(e))
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Failed to connect to Spotify",
+        )
+    
+    # Check if user exists with this Spotify ID
+    result = await db.execute(
+        select(User).where(User.spotify_user_id == spotify_user_id)
+    )
+    user = result.scalar_one_or_none()
+    
+    if user is None:
+        # Check if user exists with this email
+        result = await db.execute(
+            select(User).where(User.email == email)
+        )
+        user = result.scalar_one_or_none()
+        
+        if user:
+            # Link Spotify to existing account
+            user.spotify_user_id = spotify_user_id
+        else:
+            # Create new user
+            user = User(
+                email=email,
+                username=display_name,
+                spotify_user_id=spotify_user_id,
+            )
+            db.add(user)
+    
+    # Store Spotify tokens for playlist export
+    from datetime import datetime, timezone, timedelta
+    user.spotify_access_token = encrypt_token(spotify_access_token)
+    user.spotify_refresh_token = encrypt_token(spotify_refresh_token)
+    user.spotify_token_expires_at = datetime.now(timezone.utc) + timedelta(seconds=expires_in)
+    
+    await db.flush()
+    
+    # Create app tokens
+    access_token, refresh_token = await _create_and_store_tokens(db, user)
+    
+    logger.info("User authenticated via Spotify", user_id=str(user.id), spotify_id=spotify_user_id)
     
     return _create_token_response(user, access_token, refresh_token)
 
