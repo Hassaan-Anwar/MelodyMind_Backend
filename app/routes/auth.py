@@ -4,8 +4,10 @@ Authentication routes for user registration, login, and OAuth.
 import base64
 import hashlib
 from datetime import datetime, timedelta, timezone
+from urllib.parse import urlencode
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, status, Request
+from fastapi.responses import RedirectResponse
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -417,3 +419,35 @@ async def logout(
     if db_token:
         db_token.revoked_at = datetime.now(timezone.utc)
         logger.info("User logged out", user_id=str(current_user.id))
+
+
+# ============================================================================
+# OAuth Callback Endpoints (for mobile app redirect)
+# ============================================================================
+
+@router.get("/callback/google")
+async def google_oauth_callback(
+    request: Request,
+    code: str = None,
+    error: str = None,
+):
+    """
+    Google OAuth callback endpoint.
+    Redirects back to the mobile app with the authorization code.
+    """
+    # Build deep link URL to redirect back to the app
+    app_scheme = "melodymind"
+    
+    if error:
+        # Redirect with error
+        params = urlencode({"error": error, "type": "cancel"})
+        return RedirectResponse(url=f"{app_scheme}://auth/callback?{params}")
+    
+    if code:
+        # Redirect with authorization code
+        params = urlencode({"code": code, "type": "success"})
+        return RedirectResponse(url=f"{app_scheme}://auth/callback?{params}")
+    
+    # No code or error
+    params = urlencode({"error": "no_code", "type": "error"})
+    return RedirectResponse(url=f"{app_scheme}://auth/callback?{params}")

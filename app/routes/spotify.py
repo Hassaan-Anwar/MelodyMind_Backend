@@ -7,6 +7,7 @@ Provides endpoints for:
 - Playlist export to Spotify
 """
 from typing import Optional
+from urllib.parse import urlencode
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
@@ -67,6 +68,30 @@ class SpotifyDisconnectResponse(BaseModel):
 # ============================================================================
 # OAuth Flow Endpoints
 # ============================================================================
+
+@router.get("/auth/callback")
+async def spotify_auth_callback(
+    code: str = Query(None, description="Authorization code from Spotify"),
+    error: str = Query(None, description="Error from Spotify OAuth"),
+    state: str = Query(None, description="State parameter"),
+):
+    """
+    Spotify OAuth callback for mobile app authentication.
+    Redirects back to the mobile app with the authorization code.
+    """
+    app_scheme = "melodymind"
+    
+    if error:
+        params = urlencode({"error": error, "type": "cancel"})
+        return RedirectResponse(url=f"{app_scheme}://spotify/callback?{params}")
+    
+    if code:
+        params = urlencode({"code": code, "type": "success"})
+        return RedirectResponse(url=f"{app_scheme}://spotify/callback?{params}")
+    
+    params = urlencode({"error": "no_code", "type": "error"})
+    return RedirectResponse(url=f"{app_scheme}://spotify/callback?{params}")
+
 
 @router.get("/connect", response_model=SpotifyConnectResponse)
 async def connect_spotify(
