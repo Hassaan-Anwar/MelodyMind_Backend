@@ -38,7 +38,10 @@ class NomicEmbeddingService:
         try:
             # Set API key via environment (Nomic reads NOMIC_API_KEY)
             import os
+            import nomic
             os.environ["NOMIC_API_KEY"] = settings.nomic_api_key
+            # Programmatically login with the API key
+            nomic.login(settings.nomic_api_key)
             self._initialized = True
             logger.info("Nomic embedding service initialized")
         except Exception as e:
