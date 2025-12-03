@@ -101,10 +101,16 @@ async def get_chat(
     """
     Get a specific chat with all messages.
     """
+    from sqlalchemy.orm import selectinload
+    from app.models.chat import Message as MessageModel
+    from app.models.playlist import Playlist
+    
     query = (
         select(Chat)
         .where(Chat.id == chat_id, Chat.user_id == current_user.id)
-        .options(selectinload(Chat.messages))
+        .options(
+            selectinload(Chat.messages).selectinload(MessageModel.playlist).selectinload(Playlist.songs)
+        )
     )
     
     result = await db.execute(query)
@@ -119,6 +125,28 @@ async def get_chat(
     # Sort messages by creation time
     messages = sorted(chat.messages, key=lambda m: m.created_at)
     
+    # Helper function to convert playlist to GeneratedPlaylist
+    def convert_playlist(playlist):
+        if not playlist:
+            return None
+        from app.schemas.agent import GeneratedPlaylist, PlaylistSong
+        return GeneratedPlaylist(
+            id=playlist.id,
+            title=playlist.title,
+            description="",
+            query="",
+            songs=[
+                PlaylistSong(
+                    id=song.track_id,
+                    title=song.title,
+                    artist=song.artist,
+                    album=song.album,
+                    spotify_uri=f"spotify:track:{song.spotify_track_id}" if song.spotify_track_id else None,
+                )
+                for song in (playlist.songs or [])
+            ],
+        )
+    
     return ChatDetailResponse(
         id=chat.id,
         title=chat.title,
@@ -128,6 +156,7 @@ async def get_chat(
             AgentMessage(
                 role="user" if msg.role == MessageRole.USER else "assistant",
                 content=msg.content,
+                playlist=convert_playlist(msg.playlist),
             )
             for msg in messages
         ],

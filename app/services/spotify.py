@@ -83,7 +83,13 @@ class SpotifyTokens:
     def is_expired(self) -> bool:
         """Check if access token is expired or about to expire."""
         # Consider expired if less than 5 minutes remaining
-        return datetime.utcnow() >= (self.expires_at - timedelta(minutes=5))
+        from datetime import timezone
+        now = datetime.now(timezone.utc)
+        # Handle both offset-aware and offset-naive datetimes
+        expires = self.expires_at
+        if expires.tzinfo is None:
+            expires = expires.replace(tzinfo=timezone.utc)
+        return now >= (expires - timedelta(minutes=5))
 
 
 class SpotifyTrack:

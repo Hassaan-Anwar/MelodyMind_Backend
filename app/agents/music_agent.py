@@ -409,6 +409,7 @@ class MusicRecommendationAgent:
             await db.commit()
             
             return GeneratedPlaylist(
+                id=db_playlist.id,
                 title=playlist_data.get("title", "AI Generated Playlist"),
                 description=playlist_data.get("description", ""),
                 query=query,

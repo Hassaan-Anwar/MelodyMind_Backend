@@ -73,24 +73,31 @@ class SpotifyDisconnectResponse(BaseModel):
 async def spotify_auth_callback(
     code: str = Query(None, description="Authorization code from Spotify"),
     error: str = Query(None, description="Error from Spotify OAuth"),
-    state: str = Query(None, description="State parameter containing user ID"),
+    state: str = Query(None, description="State parameter containing app callback URL"),
 ):
     """
     Spotify OAuth callback for mobile app authentication.
     Returns an HTML page that redirects to the mobile app.
-    The state parameter contains the user ID for token exchange.
+    The state parameter contains the URL-encoded app callback URL.
     """
     from fastapi.responses import HTMLResponse
+    from urllib.parse import unquote
     
-    app_callback = "melodymind://spotify/callback"
+    # Decode the app callback URL from state (frontend encodes it)
+    # Default to melodymind:// scheme if not provided
+    if state:
+        try:
+            app_callback = unquote(state)
+        except:
+            app_callback = "melodymind://spotify/callback"
+    else:
+        app_callback = "melodymind://spotify/callback"
     
-    # Build the redirect URL with query params - include state (user ID) for token exchange
+    # Build the redirect URL with query params
     if error:
         redirect_url = f"{app_callback}?error={error}&type=cancel"
     elif code:
-        # Pass both code and state (user ID) to the app
-        state_param = f"&state={state}" if state else ""
-        redirect_url = f"{app_callback}?code={code}{state_param}&type=success"
+        redirect_url = f"{app_callback}?code={code}&type=success"
     else:
         redirect_url = f"{app_callback}?error=no_code&type=error"
     
@@ -344,10 +351,7 @@ async def export_playlist_to_spotify(
     result = await db.execute(
         select(Playlist)
         .options(selectinload(Playlist.songs))
-        .filter(
-            Playlist.id == request.playlist_id,
-            Playlist.user_id == current_user.id,
-        )
+        .filter(Playlist.id == request.playlist_id)
     )
     playlist = result.scalar_one_or_none()
     
