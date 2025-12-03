@@ -1,0 +1,46 @@
+# FastAPI and server
+fastapi>=0.109.0
+uvicorn[standard]>=0.27.0
+python-multipart>=0.0.9
+
+# Database - SQLAlchemy with async support for Supabase PostgreSQL
+sqlalchemy[asyncio]>=2.0.25
+asyncpg>=0.30.0
+alembic>=1.13.1
+
+# Pydantic and settings
+pydantic>=2.6.0
+pydantic-settings>=2.1.0
+email-validator>=2.1.0
+
+# Authentication
+pyjwt==2.8.0
+bcrypt==4.1.2
+httpx==0.26.0
+
+# AI/ML dependencies
+pinecone>=5.0.0
+nomic>=3.0.1
+google-generativeai>=0.3.2
+groq>=0.4.2
+langchain>=0.1.6
+langchain-core>=0.1.22
+langchain-community>=0.0.19
+
+# Spotify integration
+spotipy==2.23.0
+
+# Utilities
+python-dotenv==1.0.1
+pyyaml==6.0.1
+cryptography==42.0.2
+
+# Data processing (for migration script)
+numpy>=1.24.0
+pandas>=2.0.0
+tqdm>=4.65.0
+
+# Logging
+structlog==24.1.0
+
+psycopg2-binary
