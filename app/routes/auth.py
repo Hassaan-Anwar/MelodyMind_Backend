@@ -142,6 +142,9 @@ async def login(
     
     access_token, refresh_token = await _create_and_store_tokens(db, user)
     
+    # Refresh user to ensure all attributes are loaded for Pydantic validation
+    await db.refresh(user)
+    
     logger.info("User logged in", user_id=str(user.id))
     
     return _create_token_response(user, access_token, refresh_token)
@@ -272,14 +275,14 @@ async def spotify_auth(
     result = await db.execute(
         select(User).where(User.spotify_user_id == spotify_user_id)
     )
-    user = result.scalar_one_or_none()
+    user = result.scalars().first()
     
     if user is None:
-        # Check if user exists with this email
+        # Check if user exists with this email (use first() in case of duplicates)
         result = await db.execute(
-            select(User).where(User.email == email)
+            select(User).where(User.email == email).order_by(User.created_at.desc())
         )
-        user = result.scalar_one_or_none()
+        user = result.scalars().first()
         
         if user:
             # Link Spotify to existing account
@@ -300,6 +303,9 @@ async def spotify_auth(
     user.spotify_token_expires_at = datetime.now(timezone.utc) + timedelta(seconds=expires_in)
     
     await db.flush()
+    
+    # Refresh user to ensure all attributes are loaded for Pydantic validation
+    await db.refresh(user)
     
     # Create app tokens
     access_token, refresh_token = await _create_and_store_tokens(db, user)
@@ -375,6 +381,9 @@ async def refresh_tokens(
     
     # Create new tokens
     access_token, refresh_token = await _create_and_store_tokens(db, user)
+    
+    # Refresh user to ensure all attributes are loaded for Pydantic validation
+    await db.refresh(user)
     
     logger.info("Tokens refreshed", user_id=str(user.id))
     

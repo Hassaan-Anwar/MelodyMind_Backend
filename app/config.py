@@ -48,7 +48,7 @@ class Settings(BaseSettings):
     # Spotify
     spotify_client_id: str
     spotify_client_secret: str
-    spotify_redirect_uri: str = "https://localhost:8000/api/spotify/callback"
+    spotify_redirect_uri: str = "https://localhost:8000/api/spotify/auth/callback"
     
     # Nomic
     nomic_api_key: str
