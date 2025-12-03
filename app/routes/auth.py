@@ -430,21 +430,34 @@ async def google_oauth_callback(
     request: Request,
     code: str = None,
     error: str = None,
+    state: str = None,
 ):
     """
     Google OAuth callback endpoint.
     Returns an HTML page that redirects to the mobile app.
+    The state parameter contains the URL-encoded callback URL.
     """
     from fastapi.responses import HTMLResponse
+    from urllib.parse import unquote
     
-    app_scheme = "melodymind"
-    
-    if error:
-        redirect_url = f"{app_scheme}://auth/callback?error={error}&type=cancel"
-    elif code:
-        redirect_url = f"{app_scheme}://auth/callback?code={code}&type=success"
+    # Decode the callback URL from state, fallback to default
+    if state:
+        try:
+            app_callback = unquote(state)
+        except:
+            app_callback = "melodymind://auth/callback"
     else:
-        redirect_url = f"{app_scheme}://auth/callback?error=no_code&type=error"
+        app_callback = "melodymind://auth/callback"
+    
+    # Build the redirect URL with query params
+    if error:
+        redirect_url = f"{app_callback}?error={error}&type=cancel"
+    elif code:
+        redirect_url = f"{app_callback}?code={code}&type=success"
+    else:
+        redirect_url = f"{app_callback}?error=no_code&type=error"
+    
+    logger.info(f"Google OAuth callback redirecting to: {redirect_url}")
     
     # Return HTML that redirects to the app
     html_content = f"""

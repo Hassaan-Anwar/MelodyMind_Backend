@@ -73,22 +73,34 @@ class SpotifyDisconnectResponse(BaseModel):
 async def spotify_auth_callback(
     code: str = Query(None, description="Authorization code from Spotify"),
     error: str = Query(None, description="Error from Spotify OAuth"),
-    state: str = Query(None, description="State parameter"),
+    state: str = Query(None, description="State parameter containing callback URL"),
 ):
     """
     Spotify OAuth callback for mobile app authentication.
     Returns an HTML page that redirects to the mobile app.
+    The state parameter contains the URL-encoded callback URL.
     """
     from fastapi.responses import HTMLResponse
+    from urllib.parse import unquote
     
-    app_scheme = "melodymind"
-    
-    if error:
-        redirect_url = f"{app_scheme}://spotify/callback?error={error}&type=cancel"
-    elif code:
-        redirect_url = f"{app_scheme}://spotify/callback?code={code}&type=success"
+    # Decode the callback URL from state, fallback to default
+    if state:
+        try:
+            app_callback = unquote(state)
+        except:
+            app_callback = "melodymind://spotify/callback"
     else:
-        redirect_url = f"{app_scheme}://spotify/callback?error=no_code&type=error"
+        app_callback = "melodymind://spotify/callback"
+    
+    # Build the redirect URL with query params
+    if error:
+        redirect_url = f"{app_callback}?error={error}&type=cancel"
+    elif code:
+        redirect_url = f"{app_callback}?code={code}&type=success"
+    else:
+        redirect_url = f"{app_callback}?error=no_code&type=error"
+    
+    logger.info(f"Spotify OAuth callback redirecting to: {redirect_url}")
     
     # Return HTML that redirects to the app
     html_content = f"""
