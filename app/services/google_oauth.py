@@ -248,3 +248,20 @@ class GoogleOAuthService:
                 # Safety limit
                 import uuid as uuid_lib
                 return f"{base_username}_{uuid_lib.uuid4().hex[:8]}"
+
+
+# Singleton instance
+_google_oauth_service: Optional[GoogleOAuthService] = None
+
+
+def get_google_oauth_service() -> GoogleOAuthService:
+    """
+    Get the Google OAuth service singleton.
+    
+    Returns:
+        GoogleOAuthService instance
+    """
+    global _google_oauth_service
+    if _google_oauth_service is None:
+        _google_oauth_service = GoogleOAuthService()
+    return _google_oauth_service

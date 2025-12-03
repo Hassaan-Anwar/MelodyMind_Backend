@@ -24,7 +24,7 @@ from app.schemas.playlist import (
 from app.schemas.search import (
     SearchRequest,
     SearchResponse,
-    SongResult,
+    SongResultResponse,
 )
 from app.schemas.agent import (
     AgentRequest,
@@ -72,7 +72,7 @@ __all__ = [
     "PlaylistSongResponse",
     "SearchRequest",
     "SearchResponse",
-    "SongResult",
+    "SongResultResponse",
     "AgentRequest",
     "AgentResponse",
     "AgentMessage",

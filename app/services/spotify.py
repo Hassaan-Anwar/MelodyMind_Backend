@@ -148,21 +148,17 @@ class SpotifyService:
         credentials = f"{self.client_id}:{self.client_secret}"
         return base64.b64encode(credentials.encode()).decode()
     
-    def get_authorization_url(self, user_id: str, state: Optional[str] = None) -> str:
+    def get_authorization_url(self, state: Optional[str] = None) -> Tuple[str, str]:
         """
         Generate Spotify OAuth authorization URL.
         
         Args:
-            user_id: MelodyMind user ID for state parameter
-            state: Optional additional state parameter
+            state: State parameter for CSRF protection (typically user ID)
             
         Returns:
-            Full Spotify authorization URL
+            Tuple of (authorization_url, state)
         """
-        # Include user_id in state for verification on callback
-        state_value = f"{user_id}"
-        if state:
-            state_value = f"{user_id}:{state}"
+        state_value = state or ""
         
         params = {
             "client_id": self.client_id,
@@ -174,8 +170,8 @@ class SpotifyService:
         }
         
         url = f"{SPOTIFY_AUTH_URL}?{urlencode(params)}"
-        logger.debug("Generated Spotify auth URL", user_id=user_id)
-        return url
+        logger.debug("Generated Spotify auth URL", state=state_value)
+        return url, state_value
     
     async def exchange_code(
         self,

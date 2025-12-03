@@ -96,7 +96,7 @@ class LLMService:
                 response = await self._generate_groq(
                     messages=messages,
                     system_prompt=system_prompt,
-                    model=model or "llama-3.1-70b-versatile",
+                    model=model or "llama-3.3-70b-versatile",
                     temperature=temperature,
                     max_tokens=max_tokens,
                 )
@@ -148,7 +148,7 @@ class LLMService:
             async for chunk in self._generate_groq_stream(
                 messages=messages,
                 system_prompt=system_prompt,
-                model=model or "llama-3.1-70b-versatile",
+                model=model or "llama-3.3-70b-versatile",
                 temperature=temperature,
                 max_tokens=max_tokens,
             ):
