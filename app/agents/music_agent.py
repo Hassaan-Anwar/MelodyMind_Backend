@@ -367,16 +367,16 @@ class MusicRecommendationAgent:
             for result in search_results:
                 songs.append(
                     PlaylistSongSchema(
-                        id=result.get("id", ""),
-                        title=result.get("title", "Unknown"),
-                        artist=result.get("artist", "Unknown"),
-                        album=result.get("album"),
-                        duration_ms=result.get("duration_ms"),
-                        spotify_uri=result.get("spotify_uri"),
-                        preview_url=result.get("preview_url"),
-                        cover_image=result.get("cover_image"),
-                        similarity_score=result.get("score"),
-                        metadata=result.get("metadata"),
+                        id=result.track_id or "",
+                        title=result.title or "Unknown",
+                        artist=result.artist or "Unknown",
+                        album=result.album,
+                        duration_ms=None,  # Not available in SongResult
+                        spotify_uri=f"spotify:track:{result.spotify_id}" if result.spotify_id else None,
+                        preview_url=None,  # Not available in SongResult
+                        cover_image=None,  # Not available in SongResult
+                        similarity_score=result.score,
+                        metadata=None,
                     )
                 )
             
@@ -387,9 +387,7 @@ class MusicRecommendationAgent:
             
             # Create playlist in database
             db_playlist = Playlist(
-                user_id=chat.user_id,
-                name=playlist_data.get("title", "AI Generated Playlist"),
-                description=playlist_data.get("description", ""),
+                title=playlist_data.get("title", "AI Generated Playlist"),
             )
             db.add(db_playlist)
             await db.flush()
@@ -398,8 +396,13 @@ class MusicRecommendationAgent:
             for idx, song in enumerate(songs):
                 db_song = PlaylistSong(
                     playlist_id=db_playlist.id,
-                    song_id=song.id,
+                    track_id=song.id,
+                    title=song.title,
+                    artist=song.artist,
+                    album=song.album,
                     position=idx,
+                    similarity_score=song.similarity_score,
+                    spotify_track_id=song.spotify_uri.replace("spotify:track:", "") if song.spotify_uri else None,
                 )
                 db.add(db_song)
             
@@ -447,7 +450,7 @@ class MusicRecommendationAgent:
             # Get the playlist we just created
             result = await db.execute(
                 select(Playlist)
-                .where(Playlist.name == playlist.title)
+                .where(Playlist.title == playlist.title)
                 .order_by(Playlist.created_at.desc())
                 .limit(1)
             )

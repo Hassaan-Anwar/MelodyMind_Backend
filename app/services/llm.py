@@ -80,7 +80,7 @@ class LLMService:
                 response = await self._generate_gemini(
                     messages=messages,
                     system_prompt=system_prompt,
-                    model=model or "gemini-1.5-flash",
+                    model=model or "gemini-2.5-flash",
                     temperature=temperature,
                     max_tokens=max_tokens,
                 )
@@ -134,7 +134,7 @@ class LLMService:
                 async for chunk in self._generate_gemini_stream(
                     messages=messages,
                     system_prompt=system_prompt,
-                    model=model or "gemini-1.5-flash",
+                    model=model or "gemini-2.5-flash",
                     temperature=temperature,
                     max_tokens=max_tokens,
                 ):
