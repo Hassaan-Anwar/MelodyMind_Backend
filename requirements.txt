@@ -26,6 +26,7 @@ groq>=0.4.2
 langchain>=0.1.6
 langchain-core>=0.1.22
 langchain-community>=0.0.19
+tavily-python>=0.3.0
 
 # Spotify integration
 spotipy==2.23.0
@@ -44,3 +45,5 @@ tqdm>=4.65.0
 structlog==24.1.0
 
 psycopg2-binary
+
+tavily

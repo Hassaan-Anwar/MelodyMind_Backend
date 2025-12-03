@@ -1,0 +1,476 @@
+"""
+Music Recommendation Agent - Modular AI agent for music discovery and emotional support.
+
+This agent combines:
+- LLM for conversational understanding
+- Web search for real-time context
+- Vector search for music recommendations
+- Prompt management for consistent persona
+"""
+import asyncio
+import time
+from typing import Any, AsyncGenerator, Dict, List, Optional
+from uuid import UUID, uuid4
+
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.models.chat import Chat, Message, MessageRole
+from app.models.playlist import Playlist, PlaylistSong
+from app.prompts.base import get_prompt_manager
+from app.schemas.agent import (
+    AgentMessage,
+    AgentResponse,
+    AgentStreamChunk,
+    GeneratedPlaylist,
+    PlaylistSong as PlaylistSongSchema,
+    WebSearchResult,
+)
+from app.services.llm import (
+    LLMService,
+    extract_playlist_from_response,
+    get_llm_service,
+    remove_playlist_from_response,
+)
+from app.services.music_search import MusicSearchService, get_music_search_service
+from app.services.web_search import WebSearchService, get_web_search_service
+from app.utils.logger import get_logger
+
+logger = get_logger(__name__)
+
+
+class MusicRecommendationAgent:
+    """
+    AI Agent for music recommendations and emotional support.
+    
+    Combines multiple services to provide:
+    - Natural conversation about music and emotions
+    - Contextual music recommendations based on mood
+    - Real-time information through web search
+    - Persistent chat history
+    """
+    
+    def __init__(
+        self,
+        llm_service: Optional[LLMService] = None,
+        music_search_service: Optional[MusicSearchService] = None,
+        web_search_service: Optional[WebSearchService] = None,
+    ):
+        """
+        Initialize the music recommendation agent.
+        
+        Args:
+            llm_service: LLM service for text generation
+            music_search_service: Service for music vector search
+            web_search_service: Service for web search
+        """
+        self.llm = llm_service or get_llm_service()
+        self.music_search = music_search_service or get_music_search_service()
+        self.web_search = web_search_service or get_web_search_service()
+        self.prompt_manager = get_prompt_manager()
+        
+        logger.info("MusicRecommendationAgent initialized")
+    
+    async def process_message(
+        self,
+        user_message: str,
+        user_id: UUID,
+        db: AsyncSession,
+        chat_id: Optional[UUID] = None,
+        mode: str = "text",
+        include_web_search: bool = True,
+        max_songs: int = 10,
+    ) -> AgentResponse:
+        """
+        Process a user message and generate a response.
+        
+        Args:
+            user_message: The user's input message
+            user_id: ID of the user
+            db: Database session
+            chat_id: Optional existing chat ID
+            mode: 'text' or 'voice' interaction mode
+            include_web_search: Whether to include web search context
+            max_songs: Maximum songs in generated playlist
+            
+        Returns:
+            AgentResponse with message and optional playlist
+        """
+        start_time = time.time()
+        
+        # Get or create chat
+        chat = await self._get_or_create_chat(db, user_id, chat_id, user_message)
+        
+        # Get conversation history
+        history = await self._get_conversation_history(db, chat.id)
+        
+        # Prepare context from web search if enabled
+        web_results = []
+        web_context = ""
+        if include_web_search and self.web_search.is_available:
+            web_results = await self._get_web_context(user_message)
+            web_context = self.web_search.format_results_for_context(
+                [{"title": r.title, "content": r.content, "url": r.url} for r in web_results]
+            )
+        
+        # Build messages for LLM
+        messages = self._build_messages(history, user_message, web_context)
+        
+        # Get system prompt based on mode
+        system_prompt = self.prompt_manager.get_system_prompt(mode)
+        
+        # Generate response
+        response_text = await self.llm.generate(
+            messages=messages,
+            system_prompt=system_prompt,
+            temperature=0.8,
+        )
+        
+        # Extract playlist if present
+        playlist_data = extract_playlist_from_response(response_text)
+        clean_response = remove_playlist_from_response(response_text)
+        
+        # Generate playlist if requested
+        generated_playlist = None
+        if playlist_data and playlist_data.get("generate"):
+            generated_playlist = await self._generate_playlist(
+                db=db,
+                chat=chat,
+                playlist_data=playlist_data,
+                max_songs=max_songs,
+            )
+        
+        # Save messages to chat
+        await self._save_messages(db, chat.id, user_message, clean_response, generated_playlist)
+        
+        # Calculate processing time
+        processing_time = int((time.time() - start_time) * 1000)
+        
+        return AgentResponse(
+            message=clean_response,
+            chat_id=chat.id,
+            playlist=generated_playlist,
+            web_search_results=web_results if web_results else None,
+            mode=mode,
+            processing_time_ms=processing_time,
+        )
+    
+    async def process_message_stream(
+        self,
+        user_message: str,
+        user_id: UUID,
+        db: AsyncSession,
+        chat_id: Optional[UUID] = None,
+        mode: str = "text",
+        include_web_search: bool = True,
+        max_songs: int = 10,
+    ) -> AsyncGenerator[AgentStreamChunk, None]:
+        """
+        Process a user message and stream the response.
+        
+        Args:
+            user_message: The user's input message
+            user_id: ID of the user
+            db: Database session
+            chat_id: Optional existing chat ID
+            mode: 'text' or 'voice' interaction mode
+            include_web_search: Whether to include web search context
+            max_songs: Maximum songs in generated playlist
+            
+        Yields:
+            AgentStreamChunk objects
+        """
+        # Get or create chat
+        chat = await self._get_or_create_chat(db, user_id, chat_id, user_message)
+        
+        # Get conversation history
+        history = await self._get_conversation_history(db, chat.id)
+        
+        # Prepare context from web search if enabled
+        web_context = ""
+        if include_web_search and self.web_search.is_available:
+            web_results = await self._get_web_context(user_message)
+            web_context = self.web_search.format_results_for_context(
+                [{"title": r.title, "content": r.content, "url": r.url} for r in web_results]
+            )
+        
+        # Build messages for LLM
+        messages = self._build_messages(history, user_message, web_context)
+        
+        # Get system prompt based on mode
+        system_prompt = self.prompt_manager.get_system_prompt(mode)
+        
+        # Stream response
+        full_response = ""
+        async for chunk in self.llm.generate_stream(
+            messages=messages,
+            system_prompt=system_prompt,
+            temperature=0.8,
+        ):
+            full_response += chunk
+            yield AgentStreamChunk(type="text", content=chunk)
+        
+        # Extract and generate playlist if present
+        playlist_data = extract_playlist_from_response(full_response)
+        clean_response = remove_playlist_from_response(full_response)
+        
+        generated_playlist = None
+        if playlist_data and playlist_data.get("generate"):
+            generated_playlist = await self._generate_playlist(
+                db=db,
+                chat=chat,
+                playlist_data=playlist_data,
+                max_songs=max_songs,
+            )
+            yield AgentStreamChunk(type="playlist", playlist=generated_playlist)
+        
+        # Save messages to chat
+        await self._save_messages(db, chat.id, user_message, clean_response, generated_playlist)
+        
+        yield AgentStreamChunk(type="done", chat_id=chat.id)
+    
+    async def _get_or_create_chat(
+        self,
+        db: AsyncSession,
+        user_id: UUID,
+        chat_id: Optional[UUID],
+        first_message: str,
+    ) -> Chat:
+        """Get existing chat or create a new one."""
+        if chat_id:
+            result = await db.execute(
+                select(Chat).where(Chat.id == chat_id, Chat.user_id == user_id)
+            )
+            chat = result.scalar_one_or_none()
+            if chat:
+                return chat
+        
+        # Create new chat with title based on first message
+        title = first_message[:50] + "..." if len(first_message) > 50 else first_message
+        chat = Chat(user_id=user_id, title=title)
+        db.add(chat)
+        await db.commit()
+        await db.refresh(chat)
+        
+        logger.info("Created new chat", chat_id=str(chat.id), user_id=str(user_id))
+        return chat
+    
+    async def _get_conversation_history(
+        self,
+        db: AsyncSession,
+        chat_id: UUID,
+        limit: int = 20,
+    ) -> List[AgentMessage]:
+        """Get recent conversation history for context."""
+        result = await db.execute(
+            select(Message)
+            .where(Message.chat_id == chat_id)
+            .order_by(Message.created_at.desc())
+            .limit(limit)
+        )
+        messages = result.scalars().all()
+        
+        # Reverse to get chronological order
+        return [
+            AgentMessage(
+                role="user" if msg.role == MessageRole.USER else "assistant",
+                content=msg.content,
+            )
+            for msg in reversed(messages)
+        ]
+    
+    async def _get_web_context(
+        self,
+        user_message: str,
+        max_results: int = 3,
+    ) -> List[WebSearchResult]:
+        """Get web search context for the message."""
+        try:
+            # Check if the message likely needs web context
+            needs_search = any(
+                keyword in user_message.lower()
+                for keyword in [
+                    "who is", "what is", "tell me about", "latest",
+                    "new album", "released", "concert", "tour",
+                    "meaning of", "lyrics", "history of",
+                ]
+            )
+            
+            if not needs_search:
+                return []
+            
+            results = await self.web_search.search_music_info(
+                query=user_message,
+                max_results=max_results,
+            )
+            
+            return [
+                WebSearchResult(
+                    title=r.get("title", ""),
+                    url=r.get("url", ""),
+                    content=r.get("content", ""),
+                    score=r.get("score"),
+                )
+                for r in results
+            ]
+        except Exception as e:
+            logger.warning("Web search failed", error=str(e))
+            return []
+    
+    def _build_messages(
+        self,
+        history: List[AgentMessage],
+        current_message: str,
+        web_context: str = "",
+    ) -> List[Dict[str, str]]:
+        """Build message list for LLM."""
+        messages = []
+        
+        # Add history
+        for msg in history:
+            messages.append({"role": msg.role, "content": msg.content})
+        
+        # Add current message with optional web context
+        user_content = current_message
+        if web_context:
+            user_content = f"{current_message}\n\n[Web Context]\n{web_context}"
+        
+        messages.append({"role": "user", "content": user_content})
+        
+        return messages
+    
+    async def _generate_playlist(
+        self,
+        db: AsyncSession,
+        chat: Chat,
+        playlist_data: Dict[str, Any],
+        max_songs: int = 10,
+    ) -> Optional[GeneratedPlaylist]:
+        """Generate a playlist based on LLM output."""
+        try:
+            query = playlist_data.get("query", "")
+            if not query:
+                return None
+            
+            # Search for matching songs
+            search_results = await self.music_search.search_by_text(
+                query=query,
+                top_k=max_songs,
+            )
+            
+            if not search_results:
+                logger.warning("No songs found for playlist query", query=query)
+                return None
+            
+            # Convert to playlist songs
+            songs = []
+            for result in search_results:
+                songs.append(
+                    PlaylistSongSchema(
+                        id=result.get("id", ""),
+                        title=result.get("title", "Unknown"),
+                        artist=result.get("artist", "Unknown"),
+                        album=result.get("album"),
+                        duration_ms=result.get("duration_ms"),
+                        spotify_uri=result.get("spotify_uri"),
+                        preview_url=result.get("preview_url"),
+                        cover_image=result.get("cover_image"),
+                        similarity_score=result.get("score"),
+                        metadata=result.get("metadata"),
+                    )
+                )
+            
+            # Calculate total duration
+            total_duration = sum(
+                s.duration_ms for s in songs if s.duration_ms
+            )
+            
+            # Create playlist in database
+            db_playlist = Playlist(
+                user_id=chat.user_id,
+                name=playlist_data.get("title", "AI Generated Playlist"),
+                description=playlist_data.get("description", ""),
+            )
+            db.add(db_playlist)
+            await db.flush()
+            
+            # Add songs to playlist
+            for idx, song in enumerate(songs):
+                db_song = PlaylistSong(
+                    playlist_id=db_playlist.id,
+                    song_id=song.id,
+                    position=idx,
+                )
+                db.add(db_song)
+            
+            await db.commit()
+            
+            return GeneratedPlaylist(
+                title=playlist_data.get("title", "AI Generated Playlist"),
+                description=playlist_data.get("description", ""),
+                query=query,
+                songs=songs,
+                total_duration_ms=total_duration if total_duration > 0 else None,
+                mood=playlist_data.get("mood"),
+            )
+            
+        except Exception as e:
+            logger.error("Failed to generate playlist", error=str(e))
+            return None
+    
+    async def _save_messages(
+        self,
+        db: AsyncSession,
+        chat_id: UUID,
+        user_message: str,
+        assistant_message: str,
+        playlist: Optional[GeneratedPlaylist] = None,
+    ) -> None:
+        """Save user and assistant messages to the chat."""
+        # Save user message
+        user_msg = Message(
+            chat_id=chat_id,
+            role=MessageRole.USER,
+            content=user_message,
+        )
+        db.add(user_msg)
+        
+        # Save assistant message
+        assistant_msg = Message(
+            chat_id=chat_id,
+            role=MessageRole.ASSISTANT,
+            content=assistant_message,
+        )
+        
+        # Link playlist if generated
+        if playlist:
+            # Get the playlist we just created
+            result = await db.execute(
+                select(Playlist)
+                .where(Playlist.name == playlist.title)
+                .order_by(Playlist.created_at.desc())
+                .limit(1)
+            )
+            db_playlist = result.scalar_one_or_none()
+            if db_playlist:
+                assistant_msg.playlist_id = db_playlist.id
+        
+        db.add(assistant_msg)
+        await db.commit()
+
+
+# Singleton instance
+_agent: Optional[MusicRecommendationAgent] = None
+
+
+def get_music_agent() -> MusicRecommendationAgent:
+    """
+    Get the music recommendation agent singleton.
+    
+    Returns:
+        MusicRecommendationAgent instance
+    """
+    global _agent
+    if _agent is None:
+        _agent = MusicRecommendationAgent()
+    return _agent

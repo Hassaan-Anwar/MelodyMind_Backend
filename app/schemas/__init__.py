@@ -21,6 +21,24 @@ from app.schemas.playlist import (
     PlaylistSongCreate,
     PlaylistSongResponse,
 )
+from app.schemas.search import (
+    SearchRequest,
+    SearchResponse,
+    SongResult,
+)
+from app.schemas.agent import (
+    AgentRequest,
+    AgentResponse,
+    AgentMessage,
+    AgentStreamChunk,
+    GeneratedPlaylist,
+    PlaylistSong,
+    WebSearchResult,
+    ChatSummary,
+    ChatListResponse as AgentChatListResponse,
+    ChatDetailResponse,
+    UpdateChatRequest,
+)
 
 __all__ = [
     "UserCreate",
@@ -39,4 +57,18 @@ __all__ = [
     "PlaylistResponse",
     "PlaylistSongCreate",
     "PlaylistSongResponse",
+    "SearchRequest",
+    "SearchResponse",
+    "SongResult",
+    "AgentRequest",
+    "AgentResponse",
+    "AgentMessage",
+    "AgentStreamChunk",
+    "GeneratedPlaylist",
+    "PlaylistSong",
+    "WebSearchResult",
+    "ChatSummary",
+    "AgentChatListResponse",
+    "ChatDetailResponse",
+    "UpdateChatRequest",
 ]
