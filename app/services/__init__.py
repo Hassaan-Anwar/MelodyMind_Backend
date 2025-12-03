@@ -9,6 +9,7 @@ from app.services.web_search import WebSearchService, get_web_search_service
 from app.services.speech_to_text import SpeechToTextService, get_speech_to_text_service
 from app.services.text_to_speech import TextToSpeechService, get_text_to_speech_service
 from app.services.voice_session import VoiceSessionManager, get_voice_session_manager
+from app.services.spotify import SpotifyService, get_spotify_service
 
 __all__ = [
     "AuthService",
@@ -30,4 +31,6 @@ __all__ = [
     "get_text_to_speech_service",
     "VoiceSessionManager",
     "get_voice_session_manager",
+    "SpotifyService",
+    "get_spotify_service",
 ]
