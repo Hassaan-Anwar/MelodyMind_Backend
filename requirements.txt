@@ -28,6 +28,9 @@ langchain-core>=0.1.22
 langchain-community>=0.0.19
 tavily-python>=0.3.0
 
+# Voice mode (TTS fallback is optional)
+# google-cloud-texttospeech>=2.14.0  # Uncomment for Google TTS fallback
+
 # Spotify integration
 spotipy==2.23.0
 

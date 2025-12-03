@@ -6,6 +6,9 @@ from app.services.music_search import MusicSearchService, get_music_search_servi
 from app.services.google_oauth import GoogleOAuthService, get_google_oauth_service
 from app.services.llm import LLMService, get_llm_service
 from app.services.web_search import WebSearchService, get_web_search_service
+from app.services.speech_to_text import SpeechToTextService, get_speech_to_text_service
+from app.services.text_to_speech import TextToSpeechService, get_text_to_speech_service
+from app.services.voice_session import VoiceSessionManager, get_voice_session_manager
 
 __all__ = [
     "AuthService",
@@ -21,4 +24,10 @@ __all__ = [
     "get_llm_service",
     "WebSearchService",
     "get_web_search_service",
+    "SpeechToTextService",
+    "get_speech_to_text_service",
+    "TextToSpeechService",
+    "get_text_to_speech_service",
+    "VoiceSessionManager",
+    "get_voice_session_manager",
 ]

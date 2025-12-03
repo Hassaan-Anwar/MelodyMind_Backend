@@ -1,0 +1,387 @@
+"""
+Voice DJ Agent - Specialized agent for voice-based music discovery.
+
+Extends the base music recommendation agent with voice-specific behaviors:
+- Shorter, more conversational responses
+- Emotional tracking through conversation
+- Progressive conversation flow before music suggestions
+"""
+import time
+from typing import Any, AsyncGenerator, Dict, List, Optional, Tuple
+from uuid import UUID
+
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.agents.music_agent import MusicRecommendationAgent, get_music_agent
+from app.prompts.base import get_prompt_manager
+from app.schemas.agent import GeneratedPlaylist
+from app.services.llm import (
+    extract_playlist_from_response,
+    get_llm_service,
+    remove_playlist_from_response,
+)
+from app.services.music_search import get_music_search_service
+from app.services.voice_session import (
+    ConversationPhase,
+    VoiceSession,
+    VoiceSessionManager,
+    get_voice_session_manager,
+)
+from app.services.web_search import get_web_search_service
+from app.utils.logger import get_logger
+
+logger = get_logger(__name__)
+
+# Maximum response length for voice (to keep responses under 30 seconds)
+MAX_VOICE_RESPONSE_WORDS = 75
+MAX_VOICE_RESPONSE_CHARS = 450
+
+
+class VoiceDJAgent:
+    """
+    AI Agent specialized for voice-based music recommendations.
+    
+    Key differences from text mode:
+    - Responses are shorter and more conversational
+    - Tracks emotional state across the conversation
+    - Follows a progressive conversation flow
+    - Music suggestions come after emotional connection
+    """
+    
+    def __init__(
+        self,
+        base_agent: Optional[MusicRecommendationAgent] = None,
+        session_manager: Optional[VoiceSessionManager] = None,
+    ):
+        """
+        Initialize the voice DJ agent.
+        
+        Args:
+            base_agent: Base music recommendation agent to use
+            session_manager: Voice session manager
+        """
+        self.base_agent = base_agent or get_music_agent()
+        self.session_manager = session_manager or get_voice_session_manager()
+        self.prompt_manager = get_prompt_manager()
+        self.llm = get_llm_service()
+        self.music_search = get_music_search_service()
+        
+        logger.info("VoiceDJAgent initialized")
+    
+    def _get_phase_context(self, session: VoiceSession) -> str:
+        """Get additional context based on conversation phase."""
+        phase_instructions = {
+            ConversationPhase.GREETING: """
+                This is the start of the conversation. Give a warm, brief greeting.
+                Ask an open-ended question about how they're feeling or what's on their mind.
+                Keep it to 1-2 sentences.
+            """,
+            ConversationPhase.EXPLORATION: """
+                We're getting to know the user's current state. Ask follow-up questions.
+                Show genuine interest in what they're sharing.
+                Don't suggest music yet - focus on understanding them.
+                Keep responses to 2-3 sentences.
+            """,
+            ConversationPhase.DEEPENING: """
+                The user is sharing something meaningful. Be present and supportive.
+                Validate their feelings. Ask gentle questions if appropriate.
+                Only suggest music if they seem ready for it.
+                Keep responses supportive and brief (2-3 sentences).
+            """,
+            ConversationPhase.TRANSITION: """
+                We've connected emotionally and can now transition to music.
+                If it feels right, offer to put on some music.
+                Frame it naturally, like "Let me find something that fits this moment."
+            """,
+            ConversationPhase.MUSIC_READY: """
+                The conversation has reached a point where music would help.
+                Offer to play something that matches their mood or need.
+                Keep the suggestion natural and brief.
+            """,
+            ConversationPhase.LISTENING: """
+                Music has been suggested. Keep responses very brief.
+                Check in gently. Be available but not intrusive.
+                One sentence is usually enough.
+            """,
+        }
+        return phase_instructions.get(session.phase, "")
+    
+    def _build_voice_system_prompt(self, session: VoiceSession) -> str:
+        """Build the system prompt for voice mode."""
+        base_prompt = self.prompt_manager.get_system_prompt("voice")
+        phase_context = self._get_phase_context(session)
+        
+        # Add emotional context if available
+        emotional_context = ""
+        if session.emotional_context.primary_emotion:
+            emotional_context = f"""
+            
+            DETECTED EMOTIONAL CONTEXT:
+            - Primary emotion: {session.emotional_context.primary_emotion}
+            - Sentiment: {session.emotional_context.sentiment}
+            - Needs support: {session.emotional_context.needs_support}
+            - Conversation depth: {session.emotional_context.conversation_depth}
+            """
+        
+        # Add response length constraint
+        length_constraint = f"""
+        
+        CRITICAL RESPONSE LENGTH CONSTRAINT:
+        Your response MUST be under {MAX_VOICE_RESPONSE_WORDS} words (about {MAX_VOICE_RESPONSE_CHARS} characters).
+        This will be spoken aloud - keep it concise and natural.
+        No lists, no bullet points, no long explanations.
+        """
+        
+        return f"{base_prompt}\n\nCURRENT PHASE: {session.phase.value}\n{phase_context}{emotional_context}{length_constraint}"
+    
+    def _truncate_response(self, response: str) -> str:
+        """Ensure response is within voice length limits."""
+        # Remove playlist block first
+        clean_response = remove_playlist_from_response(response)
+        
+        words = clean_response.split()
+        if len(words) > MAX_VOICE_RESPONSE_WORDS:
+            # Find a good breaking point
+            truncated = " ".join(words[:MAX_VOICE_RESPONSE_WORDS])
+            # Try to end at a sentence
+            for punct in [".", "!", "?"]:
+                last_punct = truncated.rfind(punct)
+                if last_punct > len(truncated) * 0.7:  # At least 70% of content
+                    truncated = truncated[:last_punct + 1]
+                    break
+            return truncated
+        
+        return clean_response
+    
+    async def generate_greeting(self, session: VoiceSession) -> str:
+        """
+        Generate a personalized greeting for a new voice session.
+        
+        Args:
+            session: The voice session
+            
+        Returns:
+            Greeting text
+        """
+        greetings = [
+            "Hey there. How are you doing today?",
+            "Hi, welcome. What's on your mind right now?",
+            "Hey, glad you're here. How's your day going?",
+            "Hi there. Take a breath and tell me, how are you feeling?",
+            "Hey, it's good to have you. What brings you here today?",
+        ]
+        
+        # Choose based on session ID hash for consistency
+        index = hash(str(session.id)) % len(greetings)
+        return greetings[index]
+    
+    async def process_message(
+        self,
+        session: VoiceSession,
+        user_message: str,
+        db: AsyncSession,
+    ) -> Tuple[str, Optional[GeneratedPlaylist]]:
+        """
+        Process a voice message and generate a response.
+        
+        Args:
+            session: The voice session
+            user_message: Transcribed user message
+            db: Database session
+            
+        Returns:
+            Tuple of (response_text, optional_playlist)
+        """
+        start_time = time.time()
+        
+        # Build conversation history (keep it short for voice)
+        messages = self._build_message_history(session, user_message)
+        
+        # Get voice-specific system prompt
+        system_prompt = self._build_voice_system_prompt(session)
+        
+        # Check if we should allow music suggestions
+        allow_music = self.session_manager.is_ready_for_music(session)
+        
+        if not allow_music:
+            system_prompt += """
+            
+            IMPORTANT: Do NOT suggest music yet. Focus on the conversation.
+            We need to understand the user better first. No playlist blocks.
+            """
+        
+        # Generate response
+        response = await self.llm.generate(
+            messages=messages,
+            system_prompt=system_prompt,
+            temperature=0.85,  # Slightly higher for more natural voice
+            max_tokens=300,  # Shorter for voice
+        )
+        
+        # Extract playlist if present
+        playlist_data = extract_playlist_from_response(response) if allow_music else None
+        
+        # Clean and truncate response for voice
+        clean_response = self._truncate_response(response)
+        
+        # Generate playlist if data present
+        generated_playlist = None
+        if playlist_data and playlist_data.get("generate"):
+            generated_playlist = await self._generate_playlist(
+                db=db,
+                session=session,
+                playlist_data=playlist_data,
+            )
+        
+        # Update session state
+        await self.session_manager.update_session(
+            session_id=session.id,
+            user_message=user_message,
+            assistant_response=clean_response,
+            playlist_suggested=generated_playlist is not None,
+        )
+        
+        processing_time = int((time.time() - start_time) * 1000)
+        logger.debug(
+            "Voice message processed",
+            session_id=str(session.id),
+            processing_time_ms=processing_time,
+            has_playlist=generated_playlist is not None,
+        )
+        
+        return clean_response, generated_playlist
+    
+    def _build_message_history(
+        self,
+        session: VoiceSession,
+        current_message: str,
+    ) -> List[Dict[str, str]]:
+        """Build message history for LLM context."""
+        # For voice, we keep minimal history to maintain focus
+        # The session state tracks emotional context instead
+        messages = []
+        
+        # Add context about conversation so far
+        if session.message_count > 0:
+            context = f"[Previous exchanges: {session.message_count}. Phase: {session.phase.value}]"
+            messages.append({"role": "system", "content": context})
+        
+        # Add current message
+        messages.append({"role": "user", "content": current_message})
+        
+        return messages
+    
+    async def _generate_playlist(
+        self,
+        db: AsyncSession,
+        session: VoiceSession,
+        playlist_data: Dict[str, Any],
+        max_songs: int = 8,
+    ) -> Optional[GeneratedPlaylist]:
+        """Generate a playlist based on LLM output."""
+        try:
+            query = playlist_data.get("query", "")
+            if not query:
+                return None
+            
+            # Use base agent's playlist generation
+            from app.schemas.agent import PlaylistSong as PlaylistSongSchema
+            
+            search_results = await self.music_search.search_by_text(
+                query=query,
+                top_k=max_songs,
+            )
+            
+            if not search_results:
+                return None
+            
+            songs = []
+            for result in search_results:
+                songs.append(
+                    PlaylistSongSchema(
+                        id=result.get("id", ""),
+                        title=result.get("title", "Unknown"),
+                        artist=result.get("artist", "Unknown"),
+                        album=result.get("album"),
+                        duration_ms=result.get("duration_ms"),
+                        spotify_uri=result.get("spotify_uri"),
+                        preview_url=result.get("preview_url"),
+                        cover_image=result.get("cover_image"),
+                        similarity_score=result.get("score"),
+                    )
+                )
+            
+            return GeneratedPlaylist(
+                title=playlist_data.get("title", "Voice Session Playlist"),
+                description=playlist_data.get("description", ""),
+                query=query,
+                songs=songs,
+                mood=session.emotional_context.primary_emotion,
+            )
+            
+        except Exception as e:
+            logger.error("Failed to generate voice playlist", error=str(e))
+            return None
+    
+    def should_suggest_music(self, session: VoiceSession, user_message: str) -> bool:
+        """
+        Determine if this is a good moment to suggest music.
+        
+        Args:
+            session: The voice session
+            user_message: Current user message
+            
+        Returns:
+            True if music suggestion is appropriate
+        """
+        # Check session manager's assessment
+        if not self.session_manager.is_ready_for_music(session):
+            return False
+        
+        # Check for explicit requests
+        music_request_phrases = [
+            "play", "music", "song", "playlist", "listen",
+            "put on", "something to", "need some music",
+        ]
+        message_lower = user_message.lower()
+        if any(phrase in message_lower for phrase in music_request_phrases):
+            return True
+        
+        # Check emotional readiness
+        if session.emotional_context.ready_for_music:
+            return True
+        
+        # Default based on phase
+        return session.phase in [
+            ConversationPhase.TRANSITION,
+            ConversationPhase.MUSIC_READY,
+        ]
+    
+    async def generate_session_summary(self, session: VoiceSession) -> str:
+        """Generate a brief summary when session ends."""
+        if session.message_count == 0:
+            return "Session ended before any messages were exchanged."
+        
+        emotion = session.emotional_context.primary_emotion or "unspecified"
+        return (
+            f"Session lasted {session.message_count} exchanges. "
+            f"Primary mood detected: {emotion}. "
+            f"Playlists suggested: {session.playlists_suggested}."
+        )
+
+
+# Singleton instance
+_voice_agent: Optional[VoiceDJAgent] = None
+
+
+def get_voice_dj_agent() -> VoiceDJAgent:
+    """
+    Get the voice DJ agent singleton.
+    
+    Returns:
+        VoiceDJAgent instance
+    """
+    global _voice_agent
+    if _voice_agent is None:
+        _voice_agent = VoiceDJAgent()
+    return _voice_agent

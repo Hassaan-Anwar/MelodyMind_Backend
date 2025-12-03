@@ -39,6 +39,19 @@ from app.schemas.agent import (
     ChatDetailResponse,
     UpdateChatRequest,
 )
+from app.schemas.voice import (
+    AudioFormat,
+    VoicePersona,
+    VoiceSessionCreate,
+    VoiceSessionResponse,
+    VoiceSessionStatus,
+    VoiceMessageRequest,
+    VoiceMessageResponse,
+    VoiceSessionEnd,
+    VoicePlaylist,
+    VoicePlaylistSong,
+    VoiceCapabilities,
+)
 
 __all__ = [
     "UserCreate",
@@ -71,4 +84,15 @@ __all__ = [
     "AgentChatListResponse",
     "ChatDetailResponse",
     "UpdateChatRequest",
+    "AudioFormat",
+    "VoicePersona",
+    "VoiceSessionCreate",
+    "VoiceSessionResponse",
+    "VoiceSessionStatus",
+    "VoiceMessageRequest",
+    "VoiceMessageResponse",
+    "VoiceSessionEnd",
+    "VoicePlaylist",
+    "VoicePlaylistSong",
+    "VoiceCapabilities",
 ]

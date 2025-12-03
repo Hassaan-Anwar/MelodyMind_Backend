@@ -20,6 +20,7 @@ from app.routes.health import router as health_router
 from app.routes.search import router as search_router
 from app.routes.auth import router as auth_router
 from app.routes.chat import router as chat_router
+from app.routes.voice import router as voice_router
 
 # Initialize logging
 setup_logging()
@@ -123,6 +124,7 @@ def create_app() -> FastAPI:
     app.include_router(search_router, prefix="/api")
     app.include_router(auth_router, prefix="/api")
     app.include_router(chat_router)  # Already has /api/chats prefix
+    app.include_router(voice_router)  # Already has /api/voice prefix
     
     # Root endpoint
     @app.get("/")
