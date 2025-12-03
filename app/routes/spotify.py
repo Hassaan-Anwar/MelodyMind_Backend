@@ -77,20 +77,37 @@ async def spotify_auth_callback(
 ):
     """
     Spotify OAuth callback for mobile app authentication.
-    Redirects back to the mobile app with the authorization code.
+    Returns an HTML page that redirects to the mobile app.
     """
+    from fastapi.responses import HTMLResponse
+    
     app_scheme = "melodymind"
     
     if error:
-        params = urlencode({"error": error, "type": "cancel"})
-        return RedirectResponse(url=f"{app_scheme}://spotify/callback?{params}")
+        redirect_url = f"{app_scheme}://spotify/callback?error={error}&type=cancel"
+    elif code:
+        redirect_url = f"{app_scheme}://spotify/callback?code={code}&type=success"
+    else:
+        redirect_url = f"{app_scheme}://spotify/callback?error=no_code&type=error"
     
-    if code:
-        params = urlencode({"code": code, "type": "success"})
-        return RedirectResponse(url=f"{app_scheme}://spotify/callback?{params}")
-    
-    params = urlencode({"error": "no_code", "type": "error"})
-    return RedirectResponse(url=f"{app_scheme}://spotify/callback?{params}")
+    # Return HTML that redirects to the app
+    html_content = f"""
+    <!DOCTYPE html>
+    <html>
+    <head>
+        <title>Redirecting...</title>
+        <meta http-equiv="refresh" content="0;url={redirect_url}">
+    </head>
+    <body>
+        <p>Redirecting to MelodyMind...</p>
+        <p>If you are not redirected, <a href="{redirect_url}">click here</a>.</p>
+        <script>
+            window.location.href = "{redirect_url}";
+        </script>
+    </body>
+    </html>
+    """
+    return HTMLResponse(content=html_content)
 
 
 @router.get("/connect", response_model=SpotifyConnectResponse)

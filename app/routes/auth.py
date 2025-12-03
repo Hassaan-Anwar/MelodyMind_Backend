@@ -433,21 +433,34 @@ async def google_oauth_callback(
 ):
     """
     Google OAuth callback endpoint.
-    Redirects back to the mobile app with the authorization code.
+    Returns an HTML page that redirects to the mobile app.
     """
-    # Build deep link URL to redirect back to the app
+    from fastapi.responses import HTMLResponse
+    
     app_scheme = "melodymind"
     
     if error:
-        # Redirect with error
-        params = urlencode({"error": error, "type": "cancel"})
-        return RedirectResponse(url=f"{app_scheme}://auth/callback?{params}")
+        redirect_url = f"{app_scheme}://auth/callback?error={error}&type=cancel"
+    elif code:
+        redirect_url = f"{app_scheme}://auth/callback?code={code}&type=success"
+    else:
+        redirect_url = f"{app_scheme}://auth/callback?error=no_code&type=error"
     
-    if code:
-        # Redirect with authorization code
-        params = urlencode({"code": code, "type": "success"})
-        return RedirectResponse(url=f"{app_scheme}://auth/callback?{params}")
-    
-    # No code or error
-    params = urlencode({"error": "no_code", "type": "error"})
-    return RedirectResponse(url=f"{app_scheme}://auth/callback?{params}")
+    # Return HTML that redirects to the app
+    html_content = f"""
+    <!DOCTYPE html>
+    <html>
+    <head>
+        <title>Redirecting...</title>
+        <meta http-equiv="refresh" content="0;url={redirect_url}">
+    </head>
+    <body>
+        <p>Redirecting to MelodyMind...</p>
+        <p>If you are not redirected, <a href="{redirect_url}">click here</a>.</p>
+        <script>
+            window.location.href = "{redirect_url}";
+        </script>
+    </body>
+    </html>
+    """
+    return HTMLResponse(content=html_content)
