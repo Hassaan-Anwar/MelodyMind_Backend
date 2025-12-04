@@ -13,13 +13,15 @@ class AgentMessage(BaseModel):
     
     role: str = Field(..., description="Role of the message sender: 'user' or 'assistant'")
     content: str = Field(..., description="Content of the message")
+    image_url: Optional[str] = Field(None, description="URL of attached image if any")
     playlist: Optional["GeneratedPlaylist"] = Field(None, description="Generated playlist if any")
 
 
 class AgentRequest(BaseModel):
     """Request to the music recommendation agent."""
     
-    message: str = Field(..., description="User's message to the agent")
+    message: str = Field("", description="User's text message to the agent")
+    image_url: Optional[str] = Field(None, description="URL of uploaded image for visual context")
     chat_id: Optional[UUID] = Field(None, description="Existing chat ID to continue conversation")
     mode: str = Field("text", description="Interaction mode: 'text' or 'voice'")
     include_web_search: bool = Field(True, description="Whether to use web search for context")

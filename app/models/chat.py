@@ -99,6 +99,14 @@ class Message(Base):
         Text,
         nullable=False,
     )
+    image_url: Mapped[Optional[str]] = mapped_column(
+        String(500),
+        nullable=True,
+    )
+    image_metadata: Mapped[Optional[dict]] = mapped_column(
+        type_=Text,  # Store as JSON string, will be handled in service layer
+        nullable=True,
+    )
     playlist_id: Mapped[Optional[uuid.UUID]] = mapped_column(
         UUID(as_uuid=True),
         ForeignKey("playlists.id", ondelete="SET NULL"),

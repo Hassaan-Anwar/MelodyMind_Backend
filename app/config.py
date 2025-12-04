@@ -48,6 +48,16 @@ class Settings(BaseSettings):
     # Spotify
     spotify_client_id: str
     spotify_client_secret: str
+    
+    # Cloudinary Image Storage
+    cloudinary_cloud_name: str
+    cloudinary_api_key: str
+    cloudinary_api_secret: str
+    cloudinary_secure: bool = True
+    
+    # Image Processing
+    max_image_size_mb: int = 10
+    allowed_image_types: str = "image/jpeg,image/png,image/webp"
     spotify_redirect_uri: str = "https://localhost:8000/api/spotify/auth/callback"
     
     # Nomic

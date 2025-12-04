@@ -5,12 +5,13 @@ Provides endpoints for:
 - Chat management (CRUD operations)
 - Agent interactions (message processing)
 - Streaming responses
+- Image uploads for visual context
 """
 import json
 from typing import Optional
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile, status
 from fastapi.responses import StreamingResponse
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -30,6 +31,7 @@ from app.schemas.agent import (
     AgentMessage,
     UpdateChatRequest,
 )
+from app.services.image_storage import get_image_storage_service
 from app.utils.dependencies import get_current_user
 from app.utils.logger import get_logger
 
@@ -205,6 +207,7 @@ async def update_chat(
             AgentMessage(
                 role="user" if msg.role == MessageRole.USER else "assistant",
                 content=msg.content,
+                image_url=msg.image_url,
             )
             for msg in messages
         ],
@@ -398,3 +401,114 @@ async def clear_chat_messages(
     await db.commit()
     
     logger.info("Chat messages cleared", chat_id=str(chat_id))
+
+
+@router.post("/{chat_id}/upload-image")
+async def upload_image(
+    chat_id: UUID,
+    file: UploadFile = File(..., description="Image file to upload"),
+    current_user = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    """
+    Upload an image to a chat for visual context analysis.
+    
+    This endpoint:
+    1. Validates the image file (type, size, format)
+    2. Uploads to Cloudinary with optimization
+    3. Creates a user message with the image URL
+    4. Returns upload metadata for frontend use
+    
+    Args:
+        chat_id: UUID of the chat to upload image to
+        file: Image file (JPEG, PNG, WebP, max 10MB)
+        current_user: Current authenticated user
+        db: Database session
+    
+    Returns:
+        Dictionary with image metadata and message info
+    """
+    # Verify chat exists and belongs to user
+    query = select(Chat).where(Chat.id == chat_id, Chat.user_id == current_user.id)
+    result = await db.execute(query)
+    chat = result.scalar_one_or_none()
+    
+    if not chat:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Chat not found"
+        )
+    
+    # Upload image to storage service
+    image_service = get_image_storage_service()
+    try:
+        upload_result = await image_service.upload_image(
+            file=file,
+            user_id=current_user.id,
+            chat_id=chat_id
+        )
+        
+        # Create message with image
+        import json as json_lib
+        message = Message(
+            chat_id=chat_id,
+            role=MessageRole.USER,
+            content="",  # Empty content for image-only messages
+            image_url=upload_result["original_url"],
+            image_metadata=json_lib.dumps({
+                "public_id": upload_result["public_id"],
+                "thumbnail_url": upload_result.get("thumbnail_url"),
+                "width": upload_result["width"],
+                "height": upload_result["height"],
+                "format": upload_result["format"],
+                "size_bytes": upload_result["bytes"],
+                "upload_timestamp": upload_result.get("upload_timestamp"),
+            })
+        )
+        
+        db.add(message)
+        await db.commit()
+        await db.refresh(message)
+        
+        # Update chat's updated_at timestamp
+        from sqlalchemy import func
+        chat.updated_at = func.now()
+        await db.commit()
+        
+        logger.info(
+            "Image uploaded successfully",
+            chat_id=str(chat_id),
+            user_id=str(current_user.id),
+            message_id=str(message.id),
+            image_url=upload_result["original_url"],
+            size_bytes=upload_result["bytes"]
+        )
+        
+        return {
+            "message_id": str(message.id),
+            "image_url": upload_result["original_url"],
+            "thumbnail_url": upload_result.get("thumbnail_url"),
+            "metadata": {
+                "width": upload_result["width"],
+                "height": upload_result["height"],
+                "format": upload_result["format"],
+                "size_bytes": upload_result["bytes"],
+            },
+            "upload_timestamp": upload_result.get("upload_timestamp"),
+        }
+        
+    except HTTPException:
+        # Re-raise HTTP exceptions from the image service
+        raise
+    except Exception as e:
+        logger.error(
+            "Unexpected error uploading image",
+            chat_id=str(chat_id),
+            user_id=str(current_user.id),
+            error=str(e),
+            filename=file.filename
+        )
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Failed to upload image"
+        )
