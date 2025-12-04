@@ -610,17 +610,19 @@ async def upload_image_with_analysis(
         # Add playlist if generated
         if agent_response.playlist:
             response_data["playlist"] = {
-                "id": str(agent_response.playlist.id),
+                "id": str(agent_response.playlist.id) if agent_response.playlist.id else None,
                 "title": agent_response.playlist.title,
                 "description": agent_response.playlist.description,
                 "songs": [
                     {
+                        "id": song.id,
                         "title": song.title,
                         "artist": song.artist,
-                        "track_id": song.track_id,
-                        "spotify_track_id": song.spotify_track_id,
                         "album": song.album,
-                        "position": song.position,
+                        "duration_ms": song.duration_ms,
+                        "spotify_uri": song.spotify_uri,
+                        "preview_url": song.preview_url,
+                        "cover_image": song.cover_image,
                         "similarity_score": song.similarity_score,
                     }
                     for song in agent_response.playlist.songs

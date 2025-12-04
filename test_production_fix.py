@@ -38,35 +38,31 @@ async def test_image_analysis_method():
         return False
 
 async def test_playlist_song_attributes():
-    """Test that PlaylistSong has the correct attributes."""
-    print("\n🔍 Testing PlaylistSong Model Attributes...\n")
+    """Test that PlaylistSong schemas have the correct attributes."""
+    print("\n🔍 Testing PlaylistSong Schema Attributes...\n")
     
     try:
-        from app.models.playlist import PlaylistSong
+        from app.schemas.agent import PlaylistSong
         
-        # Check required attributes
-        required_attrs = ['track_id', 'title', 'artist', 'album', 'position', 
-                         'similarity_score', 'spotify_track_id']
+        # Check required attributes in agent schema (used in responses)
+        required_attrs = ['id', 'title', 'artist', 'album', 'duration_ms', 
+                         'spotify_uri', 'preview_url', 'cover_image', 'similarity_score']
+        
+        # Create a test instance to verify fields
+        test_song = PlaylistSong(
+            id="test123",
+            title="Test Song",
+            artist="Test Artist"
+        )
         
         for attr in required_attrs:
-            if hasattr(PlaylistSong, attr):
+            if hasattr(test_song, attr):
                 print(f"✅ Attribute '{attr}' exists")
             else:
                 print(f"❌ Attribute '{attr}' MISSING")
                 return False
         
-        # Check that incorrect attributes don't exist in model definition
-        incorrect_attrs = ['spotify_url', 'preview_url', 'duration_ms']
-        has_incorrect = False
-        for attr in incorrect_attrs:
-            if hasattr(PlaylistSong, attr):
-                print(f"⚠️  Unexpected attribute '{attr}' found")
-                has_incorrect = True
-        
-        if not has_incorrect:
-            print("✅ No incorrect attributes found")
-        
-        print("\n✅ PlaylistSong model attributes are correct!")
+        print("\n✅ PlaylistSong schema attributes are correct!")
         return True
         
     except Exception as e:
@@ -87,14 +83,15 @@ async def main():
     print("\n" + "="*60)
     print("SUMMARY:")
     print(f"Image Analysis Method: {'✅ FIXED' if test1 else '❌ FAILED'}")
-    print(f"PlaylistSong Attributes: {'✅ FIXED' if test2 else '❌ FAILED'}")
+    print(f"PlaylistSong Schema: {'✅ FIXED' if test2 else '❌ FAILED'}")
     print("="*60)
     
     if test1 and test2:
         print("\n🎉 All production errors are now fixed!")
         print("\nThe following errors should no longer occur:")
         print("  1. 'ImageAnalysisService' object has no attribute 'analyze_image'")
-        print("  2. 'PlaylistSong' object has no attribute 'spotify_url'")
+        print("  2. 'PlaylistSong' object has no attribute 'track_id'")
+        print("\n✅ Response serialization now uses correct schema attributes")
         return True
     else:
         print("\n❌ Some issues remain. Please review the errors above.")
