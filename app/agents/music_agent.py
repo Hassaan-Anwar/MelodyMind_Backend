@@ -356,7 +356,7 @@ class MusicRecommendationAgent:
             
             # Analyze the image
             logger.info("Analyzing uploaded image", image_url=image_url)
-            analysis_result = await image_service.analyze_image(image_url)
+            analysis_result = await image_service.analyze_image_from_url(image_url)
             
             # Generate embedding for the image analysis
             image_embedding = await embedding_service.embed_image_analysis(analysis_result)

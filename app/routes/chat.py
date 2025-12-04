@@ -617,10 +617,11 @@ async def upload_image_with_analysis(
                     {
                         "title": song.title,
                         "artist": song.artist,
-                        "spotify_url": song.spotify_url,
-                        "preview_url": song.preview_url,
-                        "duration_ms": song.duration_ms,
+                        "track_id": song.track_id,
+                        "spotify_track_id": song.spotify_track_id,
+                        "album": song.album,
                         "position": song.position,
+                        "similarity_score": song.similarity_score,
                     }
                     for song in agent_response.playlist.songs
                 ],
