@@ -158,6 +158,7 @@ async def get_chat(
             AgentMessage(
                 role="user" if msg.role == MessageRole.USER else "assistant",
                 content=msg.content,
+                image_url=msg.image_url,
                 playlist=convert_playlist(msg.playlist),
             )
             for msg in messages
