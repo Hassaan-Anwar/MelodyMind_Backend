@@ -430,8 +430,12 @@ class MusicRecommendationAgent:
             # Build messages for LLM with image analysis
             messages = self._build_messages(history, combined_message, web_context)
             
-            # Get system prompt for image mode
-            system_prompt = self.prompt_manager.get_system_prompt("image_mode", fallback_mode=mode)
+            # Get system prompt for image mode - fall back to text mode if image_mode doesn't exist
+            try:
+                system_prompt = self.prompt_manager.get_system_prompt("image_mode")
+            except Exception:
+                # Fallback to text mode if image_mode is not available
+                system_prompt = self.prompt_manager.get_system_prompt(mode)
             
             # Generate response
             response_text = await self.llm.generate(

@@ -31,7 +31,7 @@ class PromptManager:
     
     def _load_all_prompts(self) -> None:
         """Load all YAML prompt files from the prompts directory."""
-        prompt_files = ["system.yaml", "text_mode.yaml", "voice_mode.yaml"]
+        prompt_files = ["system.yaml", "text_mode.yaml", "voice_mode.yaml", "image_mode.yaml"]
         
         for filename in prompt_files:
             filepath = PROMPTS_DIR / filename
