@@ -121,7 +121,7 @@ class ImageAnalysisService:
         
         try:
             genai.configure(api_key=settings.gemini_api_key)
-            self._client = genai.GenerativeModel('gemini-1.5-pro')
+            self._client = genai.GenerativeModel('models/gemini-2.5-flash')
             self._initialized = True
             logger.info("Image analysis service initialized with Gemini Vision")
         except Exception as e:
