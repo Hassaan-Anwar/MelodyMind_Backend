@@ -26,13 +26,26 @@ class ImageAnalysisResult:
     
     def __init__(self, data: Dict[str, Any]):
         self.description: str = data.get('description', '')
-        self.mood: int = data.get('mood', 5)  # 1-10 scale
-        self.energy: int = data.get('energy', 5)  # 1-10 scale
-        self.valence: int = data.get('valence', 5)  # 1-10 scale (positive/negative)
+        self.mood: str = data.get('mood', 'neutral')  # Text description instead of numeric
+        self.energy: Optional[float] = self._safe_float(data.get('energy', 5)) / 10.0  # Normalize to 0-1
+        self.valence: Optional[float] = self._safe_float(data.get('valence', 5)) / 10.0  # Normalize to 0-1
+        self.sentiment: Optional[str] = data.get('sentiment', 'neutral')  # Added
+        self.sentiment_score: Optional[float] = self._safe_float(data.get('sentiment_score', 0.5))  # Added
         self.setting: str = data.get('setting', '')
         self.keywords: list = data.get('keywords', [])
+        self.objects: list = data.get('objects', [])  # Added
+        self.colors: list = data.get('colors', [])  # Added
         self.color_palette: str = data.get('color_palette', '')
+        self.music_query: str = data.get('music_query', '')  # Added
+        self.raw_response: str = data.get('raw_response', '')  # Store raw LLM response
         self.raw_data: Dict[str, Any] = data
+    
+    def _safe_float(self, value: Any, default: float = 5.0) -> float:
+        """Safely convert value to float."""
+        try:
+            return float(value)
+        except (TypeError, ValueError):
+            return default
     
     def to_dict(self) -> Dict[str, Any]:
         """Convert to dictionary for JSON serialization."""
@@ -41,32 +54,48 @@ class ImageAnalysisResult:
             'mood': self.mood,
             'energy': self.energy,
             'valence': self.valence,
+            'sentiment': self.sentiment,
+            'sentiment_score': self.sentiment_score,
             'setting': self.setting,
             'keywords': self.keywords,
+            'objects': self.objects,
+            'colors': self.colors,
             'color_palette': self.color_palette,
+            'music_query': self.music_query,
+            'raw_response': self.raw_response,
             'raw_data': self.raw_data
         }
     
     def generate_music_query(self) -> str:
         """Generate a semantic search query for music recommendation."""
+        # Return pre-generated query if available
+        if self.music_query:
+            return self.music_query
+        
         # Create query based on analysis results
         query_parts = []
         
-        # Add mood descriptors
-        if self.energy >= 7:
-            query_parts.append("energetic upbeat")
-        elif self.energy <= 3:
-            query_parts.append("calm relaxing")
-        else:
-            query_parts.append("moderate tempo")
+        # Add mood
+        if self.mood:
+            query_parts.append(str(self.mood))
+        
+        # Add energy descriptors
+        if self.energy is not None:
+            if self.energy >= 0.7:
+                query_parts.append("energetic upbeat")
+            elif self.energy <= 0.3:
+                query_parts.append("calm relaxing")
+            else:
+                query_parts.append("moderate tempo")
         
         # Add emotional valence
-        if self.valence >= 7:
-            query_parts.append("happy positive")
-        elif self.valence <= 3:
-            query_parts.append("melancholic introspective")
-        else:
-            query_parts.append("balanced emotional")
+        if self.valence is not None:
+            if self.valence >= 0.7:
+                query_parts.append("happy positive")
+            elif self.valence <= 0.3:
+                query_parts.append("melancholic introspective")
+            else:
+                query_parts.append("balanced emotional")
         
         # Add setting context
         if self.setting:
@@ -210,17 +239,46 @@ class ImageAnalysisService:
             
             # Parse response
             response_text = response.text.strip()
-            logger.debug("Gemini Vision raw response", response=response_text)
+            logger.debug("Gemini Vision raw response", response=response_text[:500])
             
-            # Extract JSON from response (in case there's extra text)
-            json_start = response_text.find('{')
-            json_end = response_text.rfind('}') + 1
+            # Try to extract JSON from response, but don't fail if it's not valid
+            analysis_data = {}
+            json_parsed = False
             
-            if json_start == -1 or json_end == 0:
-                raise ValueError("No JSON found in Gemini response")
+            try:
+                # Extract JSON from response (in case there's extra text)
+                json_start = response_text.find('{')
+                json_end = response_text.rfind('}') + 1
+                
+                if json_start != -1 and json_end > 0:
+                    json_text = response_text[json_start:json_end]
+                    analysis_data = json.loads(json_text)
+                    json_parsed = True
+                    logger.info("Successfully parsed JSON from Gemini response")
+            except (json.JSONDecodeError, ValueError) as e:
+                logger.warning(f"Could not parse JSON from Gemini response: {e}. Using text fallback.")
             
-            json_text = response_text[json_start:json_end]
-            analysis_data = json.loads(json_text)
+            # If JSON parsing failed, create basic analysis from text
+            if not json_parsed:
+                # Extract basic info from text response
+                analysis_data = {
+                    'description': response_text[:500],  # Use first 500 chars as description
+                    'mood': self._extract_mood_from_text(response_text),
+                    'energy': 5,
+                    'valence': 5,
+                    'sentiment': 'neutral',
+                    'sentiment_score': 0.5,
+                    'setting': '',
+                    'keywords': self._extract_keywords_from_text(response_text),
+                    'objects': [],
+                    'colors': [],
+                    'color_palette': '',
+                    'music_query': '',
+                    'raw_response': response_text
+                }
+            else:
+                # Store raw response even if JSON parsed
+                analysis_data['raw_response'] = response_text
             
             # Validate required fields
             required_fields = ['description', 'mood', 'energy', 'valence', 'setting', 'keywords']
@@ -283,6 +341,33 @@ class ImageAnalysisService:
                 'keywords': ['visual', 'content'],
                 'color_palette': 'various colors'
             })
+
+
+    def _extract_mood_from_text(self, text: str) -> str:
+        """Extract mood from text response as fallback."""
+        text_lower = text.lower()
+        mood_keywords = {
+            'happy': ['happy', 'joyful', 'cheerful', 'bright', 'uplifting'],
+            'sad': ['sad', 'melancholic', 'somber', 'dark', 'gloomy'],
+            'calm': ['calm', 'peaceful', 'serene', 'relaxing', 'tranquil'],
+            'energetic': ['energetic', 'dynamic', 'vibrant', 'lively', 'intense'],
+            'mysterious': ['mysterious', 'enigmatic', 'haunting', 'eerie'],
+        }
+        
+        for mood, keywords in mood_keywords.items():
+            if any(kw in text_lower for kw in keywords):
+                return mood
+        
+        return 'neutral'
+    
+    def _extract_keywords_from_text(self, text: str) -> list:
+        """Extract potential keywords from text response."""
+        # Simple keyword extraction - take first few descriptive words
+        words = text.lower().split()
+        # Filter out common words
+        stop_words = {'the', 'a', 'an', 'and', 'or', 'but', 'in', 'on', 'at', 'to', 'for', 'of', 'with', 'is', 'are', 'was', 'were'}
+        keywords = [w for w in words if len(w) > 3 and w not in stop_words]
+        return keywords[:5]  # Return first 5 meaningful words
 
 
 # Global service instance
