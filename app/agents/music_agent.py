@@ -316,6 +316,180 @@ class MusicRecommendationAgent:
         except Exception as e:
             logger.warning("Web search failed", error=str(e))
             return []
+
+    async def process_image_message(
+        self,
+        image_url: str,
+        caption: Optional[str],
+        user_id: UUID,
+        db: AsyncSession,
+        chat_id: Optional[UUID] = None,
+        mode: str = "text",
+        include_web_search: bool = True,
+        max_songs: int = 10,
+    ) -> AgentResponse:
+        """
+        Process an image message with optional caption and generate music recommendations.
+        
+        Args:
+            image_url: URL of the uploaded image
+            caption: Optional text caption/description from user
+            user_id: ID of the user
+            db: Database session
+            chat_id: Optional existing chat ID
+            mode: 'text' or 'voice' interaction mode
+            include_web_search: Whether to include web search context
+            max_songs: Maximum songs in generated playlist
+            
+        Returns:
+            AgentResponse with message and optional playlist based on image analysis
+        """
+        start_time = time.time()
+        
+        try:
+            # Import image analysis service
+            from app.services.image_analysis import get_image_analysis_service
+            from app.services.embedding import get_embedding_service
+            
+            image_service = get_image_analysis_service()
+            embedding_service = get_embedding_service()
+            
+            # Analyze the image
+            logger.info("Analyzing uploaded image", image_url=image_url)
+            analysis_result = await image_service.analyze_image(image_url)
+            
+            # Generate embedding for the image analysis
+            image_embedding = await embedding_service.embed_image_analysis(analysis_result)
+            
+            # Create a user message combining image analysis and optional caption
+            message_parts = []
+            
+            if caption:
+                message_parts.append(f"User message: {caption}")
+            
+            # Add image analysis context
+            message_parts.append(f"Image Analysis:")
+            message_parts.append(f"- Scene: {analysis_result.description}")
+            message_parts.append(f"- Mood: {analysis_result.mood}")
+            message_parts.append(f"- Sentiment: {analysis_result.sentiment} (confidence: {analysis_result.sentiment_score:.2f})")
+            
+            if analysis_result.energy is not None:
+                message_parts.append(f"- Energy level: {analysis_result.energy:.2f}")
+            if analysis_result.valence is not None:
+                message_parts.append(f"- Emotional valence: {analysis_result.valence:.2f}")
+                
+            if analysis_result.objects:
+                objects_text = ", ".join(analysis_result.objects)
+                message_parts.append(f"- Objects detected: {objects_text}")
+                
+            if analysis_result.colors:
+                colors_text = ", ".join(analysis_result.colors)
+                message_parts.append(f"- Dominant colors: {colors_text}")
+            
+            if analysis_result.music_query:
+                message_parts.append(f"- Suggested music style: {analysis_result.music_query}")
+            
+            # Combine into a comprehensive message
+            combined_message = "\n".join(message_parts)
+            
+            # Add instruction for playlist generation
+            if analysis_result.music_query:
+                combined_message += f"\n\nPlease create a playlist that matches this image's mood and atmosphere. Focus on {analysis_result.music_query}."
+            else:
+                combined_message += f"\n\nPlease create a playlist that matches this image's {analysis_result.mood} mood and emotional tone."
+            
+            logger.info(
+                "Generated image-based music request",
+                mood=analysis_result.mood,
+                sentiment=analysis_result.sentiment,
+                music_query=analysis_result.music_query,
+            )
+            
+            # Get or create chat with image context
+            chat = await self._get_or_create_chat(
+                db, user_id, chat_id, 
+                f"Shared an image{f': {caption}' if caption else ''}"
+            )
+            
+            # Get conversation history
+            history = await self._get_conversation_history(db, chat.id)
+            
+            # Prepare context from web search if enabled and if we have a music query
+            web_context = ""
+            web_results = []
+            if include_web_search and self.web_search.is_available and analysis_result.music_query:
+                try:
+                    search_query = f"music {analysis_result.music_query} {analysis_result.mood}"
+                    web_results = await self._get_web_context(search_query)
+                    web_context = self.web_search.format_results_for_context(
+                        [{"title": r.title, "content": r.content, "url": r.url} for r in web_results]
+                    )
+                except Exception as e:
+                    logger.warning("Failed to get web context for image", error=str(e))
+            
+            # Build messages for LLM with image analysis
+            messages = self._build_messages(history, combined_message, web_context)
+            
+            # Get system prompt for image mode
+            system_prompt = self.prompt_manager.get_system_prompt("image_mode", fallback_mode=mode)
+            
+            # Generate response
+            response_text = await self.llm.generate(
+                messages=messages,
+                system_prompt=system_prompt,
+                temperature=0.8,
+            )
+            
+            # Extract playlist if present
+            playlist_data = extract_playlist_from_response(response_text)
+            clean_response = remove_playlist_from_response(response_text)
+            
+            # Generate playlist if requested
+            generated_playlist = None
+            if playlist_data and playlist_data.get("generate"):
+                # Enhance playlist data with image analysis
+                if analysis_result.music_query and "query" not in playlist_data:
+                    playlist_data["query"] = analysis_result.music_query
+                    
+                generated_playlist = await self._generate_playlist(
+                    db=db,
+                    chat=chat,
+                    playlist_data=playlist_data,
+                    max_songs=max_songs,
+                )
+            
+            # Save messages to chat (include image URL in the user message)
+            user_message = caption if caption else "Shared an image"
+            await self._save_image_messages(
+                db, chat.id, user_message, image_url, clean_response, generated_playlist
+            )
+            
+            # Calculate processing time
+            processing_time = int((time.time() - start_time) * 1000)
+            
+            return AgentResponse(
+                message=clean_response,
+                chat_id=chat.id,
+                playlist=generated_playlist,
+                web_search_results=web_results if web_results else None,
+                mode=mode,
+                processing_time_ms=processing_time,
+            )
+            
+        except Exception as e:
+            logger.error("Failed to process image message", error=str(e), image_url=image_url)
+            
+            # Fallback to text processing if image analysis fails
+            fallback_message = caption if caption else "I shared an image but couldn't analyze it. Can you help me find music for my mood?"
+            return await self.process_message(
+                user_message=fallback_message,
+                user_id=user_id,
+                db=db,
+                chat_id=chat_id,
+                mode=mode,
+                include_web_search=include_web_search,
+                max_songs=max_songs,
+            )
     
     def _build_messages(
         self,
@@ -436,6 +610,48 @@ class MusicRecommendationAgent:
             chat_id=chat_id,
             role=MessageRole.USER,
             content=user_message,
+        )
+        db.add(user_msg)
+        
+        # Save assistant message
+        assistant_msg = Message(
+            chat_id=chat_id,
+            role=MessageRole.ASSISTANT,
+            content=assistant_message,
+        )
+        
+        # Link playlist if generated
+        if playlist:
+            # Get the playlist we just created
+            result = await db.execute(
+                select(Playlist)
+                .where(Playlist.title == playlist.title)
+                .order_by(Playlist.created_at.desc())
+                .limit(1)
+            )
+            db_playlist = result.scalar_one_or_none()
+            if db_playlist:
+                assistant_msg.playlist_id = db_playlist.id
+        
+        db.add(assistant_msg)
+        await db.commit()
+
+    async def _save_image_messages(
+        self,
+        db: AsyncSession,
+        chat_id: UUID,
+        user_message: str,
+        image_url: str,
+        assistant_message: str,
+        playlist: Optional[GeneratedPlaylist] = None,
+    ) -> None:
+        """Save user image message and assistant response to the chat."""
+        # Save user message with image
+        user_msg = Message(
+            chat_id=chat_id,
+            role=MessageRole.USER,
+            content=user_message,
+            image_url=image_url,
         )
         db.add(user_msg)
         

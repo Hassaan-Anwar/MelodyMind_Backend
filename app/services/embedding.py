@@ -220,6 +220,74 @@ class NomicEmbeddingService:
             batch_size=batch_size,
         )
 
+    async def embed_image_analysis(
+        self,
+        analysis_result: "ImageAnalysisResult",  # Type hint with quotes for forward reference
+        include_description: bool = True,
+        include_objects: bool = True,
+        include_music_query: bool = True,
+        normalize: bool = True,
+    ) -> List[float]:
+        """
+        Generate embedding for image analysis results.
+        Combines visual analysis components into a searchable text representation.
+        
+        Args:
+            analysis_result: ImageAnalysisResult containing mood, sentiment, etc.
+            include_description: Whether to include the description
+            include_objects: Whether to include detected objects
+            include_music_query: Whether to include the generated music query
+            normalize: Whether to apply L2 normalization
+            
+        Returns:
+            768-dimensional embedding vector
+        """
+        # Build a comprehensive text representation
+        text_components = []
+        
+        if include_description and analysis_result.description:
+            text_components.append(f"Scene: {analysis_result.description}")
+        
+        if analysis_result.mood:
+            text_components.append(f"Mood: {analysis_result.mood}")
+            
+        if analysis_result.sentiment and analysis_result.sentiment_score is not None:
+            sentiment_text = f"{analysis_result.sentiment} (confidence: {analysis_result.sentiment_score:.2f})"
+            text_components.append(f"Sentiment: {sentiment_text}")
+        
+        # Include energy and valence for music matching
+        if analysis_result.energy is not None:
+            text_components.append(f"Energy level: {analysis_result.energy:.2f}")
+        if analysis_result.valence is not None:
+            text_components.append(f"Emotional valence: {analysis_result.valence:.2f}")
+            
+        if include_objects and analysis_result.objects:
+            objects_text = ", ".join(analysis_result.objects)
+            text_components.append(f"Objects: {objects_text}")
+            
+        if analysis_result.colors:
+            colors_text = ", ".join(analysis_result.colors)
+            text_components.append(f"Colors: {colors_text}")
+            
+        if include_music_query and analysis_result.music_query:
+            text_components.append(f"Music style: {analysis_result.music_query}")
+        
+        # Combine all components
+        combined_text = ". ".join(text_components)
+        
+        logger.debug(
+            "Generated image analysis text representation",
+            mood=analysis_result.mood,
+            sentiment=analysis_result.sentiment,
+            text_length=len(combined_text),
+        )
+        
+        # Generate embedding for the combined text
+        return await self.embed_query(
+            query=combined_text,
+            normalize=normalize,
+        )
+
 
 # Singleton instance
 _embedding_service: Optional[NomicEmbeddingService] = None

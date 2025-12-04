@@ -11,7 +11,7 @@ import json
 from typing import Optional
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile, status
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile, status
 from fastapi.responses import StreamingResponse
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -512,4 +512,147 @@ async def upload_image(
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Failed to upload image"
+        )
+
+
+@router.post("/{chat_id}/upload-image-with-analysis")
+async def upload_image_with_analysis(
+    chat_id: UUID,
+    file: UploadFile = File(..., description="Image file to upload"),
+    caption: Optional[str] = Form(None, description="Optional caption/text message to accompany the image"),
+    current_user = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    """
+    Upload an image with optional caption and generate music recommendations.
+    
+    This endpoint:
+    1. Validates and uploads the image file
+    2. Analyzes the image for mood, sentiment, and visual content
+    3. Processes the optional caption alongside image analysis
+    4. Generates music recommendations based on visual and textual context
+    5. Creates appropriate chat messages with image and response
+    
+    Args:
+        chat_id: UUID of the chat to upload image to
+        file: Image file (JPEG, PNG, WebP, max 10MB)
+        caption: Optional text caption/description from user
+        current_user: Current authenticated user
+        db: Database session
+    
+    Returns:
+        Dictionary with agent response and image metadata
+    """
+    # Verify chat exists and belongs to user
+    query = select(Chat).where(Chat.id == chat_id, Chat.user_id == current_user.id)
+    result = await db.execute(query)
+    chat = result.scalar_one_or_none()
+    
+    if not chat:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Chat not found"
+        )
+    
+    try:
+        # Upload image to storage service
+        image_service = get_image_storage_service()
+        upload_result = await image_service.upload_image(
+            file=file,
+            user_id=current_user.id,
+            chat_id=chat_id
+        )
+        
+        # Process image with music agent
+        from app.agents.music_agent import get_music_agent
+        
+        agent = get_music_agent()
+        
+        # Process the image message with the music agent
+        agent_response = await agent.process_image_message(
+            image_url=upload_result["original_url"],
+            caption=caption,
+            user_id=current_user.id,
+            db=db,
+            chat_id=chat_id,
+            mode="text",  # Can be made configurable
+            include_web_search=True,
+            max_songs=10,
+        )
+        
+        logger.info(
+            "Image analyzed and processed successfully",
+            chat_id=str(chat_id),
+            user_id=str(current_user.id),
+            image_url=upload_result["original_url"],
+            has_caption=bool(caption),
+            has_playlist=bool(agent_response.playlist),
+            processing_time_ms=agent_response.processing_time_ms
+        )
+        
+        # Build response with agent data and image metadata
+        response_data = {
+            "message": agent_response.message,
+            "chat_id": str(agent_response.chat_id),
+            "image_url": upload_result["original_url"],
+            "thumbnail_url": upload_result.get("thumbnail_url"),
+            "caption": caption,
+            "processing_time_ms": agent_response.processing_time_ms,
+            "image_metadata": {
+                "width": upload_result["width"],
+                "height": upload_result["height"],
+                "format": upload_result["format"],
+                "size_bytes": upload_result["bytes"],
+                "public_id": upload_result["public_id"],
+            },
+        }
+        
+        # Add playlist if generated
+        if agent_response.playlist:
+            response_data["playlist"] = {
+                "id": str(agent_response.playlist.id),
+                "title": agent_response.playlist.title,
+                "description": agent_response.playlist.description,
+                "songs": [
+                    {
+                        "title": song.title,
+                        "artist": song.artist,
+                        "spotify_url": song.spotify_url,
+                        "preview_url": song.preview_url,
+                        "duration_ms": song.duration_ms,
+                        "position": song.position,
+                    }
+                    for song in agent_response.playlist.songs
+                ],
+                "total_songs": len(agent_response.playlist.songs),
+            }
+        
+        # Add web search results if available
+        if agent_response.web_search_results:
+            response_data["web_search_results"] = [
+                {
+                    "title": result.title,
+                    "url": result.url,
+                    "content": result.content[:200] + "..." if len(result.content) > 200 else result.content,
+                }
+                for result in agent_response.web_search_results
+            ]
+        
+        return response_data
+        
+    except HTTPException:
+        # Re-raise HTTP exceptions from the image service or agent
+        raise
+    except Exception as e:
+        logger.error(
+            "Unexpected error processing image with analysis",
+            chat_id=str(chat_id),
+            user_id=str(current_user.id),
+            error=str(e),
+            filename=file.filename,
+            has_caption=bool(caption)
+        )
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to process image: {str(e)}"
         )
