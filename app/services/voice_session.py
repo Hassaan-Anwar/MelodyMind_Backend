@@ -333,8 +333,9 @@ class VoiceSessionManager:
                 session.phase = ConversationPhase.LISTENING
         
         elif session.phase == ConversationPhase.LISTENING:
-            # Can cycle back to exploration if conversation continues
-            if session.message_count > session.playlists_suggested * 3:
+            if playlist_suggested:
+                ctx.ready_for_music = True
+            else:
                 session.phase = ConversationPhase.EXPLORATION
                 ctx.ready_for_music = False
     

@@ -231,6 +231,7 @@ class VoiceDJAgent:
                 db=db,
                 session=session,
                 playlist_data=playlist_data,
+                max_songs=1,
             )
         
         # Update session state
