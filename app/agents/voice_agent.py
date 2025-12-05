@@ -297,17 +297,20 @@ class VoiceDJAgent:
             
             songs = []
             for result in search_results:
+                # SongResult is a dataclass; use attribute access
+                # Fallback to empty strings when data is missing
                 songs.append(
                     PlaylistSongSchema(
-                        id=result.get("id", ""),
-                        title=result.get("title", "Unknown"),
-                        artist=result.get("artist", "Unknown"),
-                        album=result.get("album"),
-                        duration_ms=result.get("duration_ms"),
-                        spotify_uri=result.get("spotify_uri"),
-                        preview_url=result.get("preview_url"),
-                        cover_image=result.get("cover_image"),
-                        similarity_score=result.get("score"),
+                        id=getattr(result, "track_id", ""),
+                        title=getattr(result, "title", "Unknown"),
+                        artist=getattr(result, "artist", "Unknown"),
+                        album=getattr(result, "album", None),
+                        duration_ms=getattr(result, "duration_ms", None),
+                        spotify_uri=getattr(result, "spotify_id", None),
+                        preview_url=getattr(result, "preview_url", None),
+                        cover_image=getattr(result, "cover_image", None),
+                        similarity_score=getattr(result, "score", None),
+                        metadata=result.to_dict() if hasattr(result, "to_dict") else None,
                     )
                 )
             
