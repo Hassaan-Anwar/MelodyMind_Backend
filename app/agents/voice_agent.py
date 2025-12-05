@@ -7,14 +7,13 @@ Extends the base music recommendation agent with voice-specific behaviors:
 - Progressive conversation flow before music suggestions
 """
 import time
-from typing import Any, AsyncGenerator, Dict, List, Optional, Tuple
-from uuid import UUID
+from typing import Any, Dict, List, Optional, Tuple
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agents.music_agent import MusicRecommendationAgent, get_music_agent
 from app.prompts.base import get_prompt_manager
-from app.schemas.agent import GeneratedPlaylist
+from app.schemas.agent import GeneratedPlaylist, PlaylistSong
 from app.services.llm import (
     extract_playlist_from_response,
     get_llm_service,
@@ -27,7 +26,6 @@ from app.services.voice_session import (
     VoiceSessionManager,
     get_voice_session_manager,
 )
-from app.services.web_search import get_web_search_service
 from app.utils.logger import get_logger
 
 logger = get_logger(__name__)
@@ -67,7 +65,7 @@ class VoiceDJAgent:
         self.music_search = get_music_search_service()
         
         logger.info("VoiceDJAgent initialized")
-    
+
     def _get_phase_context(self, session: VoiceSession) -> str:
         """Get additional context based on conversation phase."""
         phase_instructions = {
@@ -225,7 +223,7 @@ class VoiceDJAgent:
         clean_response = self._truncate_response(response)
         
         # Generate playlist if data present
-        generated_playlist = None
+        generated_playlist: Optional[GeneratedPlaylist] = None
         if playlist_data and playlist_data.get("generate"):
             generated_playlist = await self._generate_playlist(
                 db=db,
@@ -284,10 +282,7 @@ class VoiceDJAgent:
             query = playlist_data.get("query", "")
             if not query:
                 return None
-            
-            # Use base agent's playlist generation
-            from app.schemas.agent import PlaylistSong as PlaylistSongSchema
-            
+
             search_results = await self.music_search.search_by_text(
                 query=query,
                 top_k=max_songs,
@@ -301,7 +296,7 @@ class VoiceDJAgent:
                 # SongResult is a dataclass; use attribute access
                 # Fallback to empty strings when data is missing
                 songs.append(
-                    PlaylistSongSchema(
+                    PlaylistSong(
                         id=getattr(result, "track_id", ""),
                         title=getattr(result, "title", "Unknown"),
                         artist=getattr(result, "artist", "Unknown"),
