@@ -32,8 +32,9 @@ tavily-python>=0.3.0
 pillow>=10.0.0
 cloudinary>=1.36.0
 
-# Voice mode (TTS fallback is optional)
+# Voice mode (TTS fallback)
 # google-cloud-texttospeech>=2.14.0  # Uncomment for Google TTS fallback
+gtts>=2.5.0  # Free TTS fallback
 
 # Spotify integration
 spotipy==2.23.0
