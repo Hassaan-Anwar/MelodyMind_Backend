@@ -273,30 +273,29 @@ async def spotify_auth(
             detail="Failed to connect to Spotify",
         )
     
-    # Check if user exists with this Spotify ID
+    logger.info("Spotify OAuth completed, checking/creating user", spotify_id=spotify_user_id, email=email)
+    
+    # Single optimized query: check both spotify_user_id AND email at once
     result = await db.execute(
-        select(User).where(User.spotify_user_id == spotify_user_id)
+        select(User).where(
+            (User.spotify_user_id == spotify_user_id) | (User.email == email)
+        ).order_by(User.created_at.desc()).limit(1)
     )
     user = result.scalars().first()
     
     if user is None:
-        # Check if user exists with this email (use first() in case of duplicates)
-        result = await db.execute(
-            select(User).where(User.email == email).order_by(User.created_at.desc())
+        # Create new user
+        logger.info("Creating new user from Spotify", email=email)
+        user = User(
+            email=email,
+            username=display_name,
+            spotify_user_id=spotify_user_id,
         )
-        user = result.scalars().first()
-        
-        if user:
-            # Link Spotify to existing account
-            user.spotify_user_id = spotify_user_id
-        else:
-            # Create new user
-            user = User(
-                email=email,
-                username=display_name,
-                spotify_user_id=spotify_user_id,
-            )
-            db.add(user)
+        db.add(user)
+    elif user.spotify_user_id != spotify_user_id:
+        # Link Spotify to existing email-based account
+        logger.info("Linking Spotify to existing user", user_id=str(user.id))
+        user.spotify_user_id = spotify_user_id
     
     # Store Spotify tokens for playlist export
     from datetime import datetime, timezone, timedelta
@@ -304,10 +303,7 @@ async def spotify_auth(
     user.spotify_refresh_token = encrypt_token(spotify_refresh_token)
     user.spotify_token_expires_at = datetime.now(timezone.utc) + timedelta(seconds=expires_in)
     
-    await db.flush()
-    
-    # Refresh user to ensure all attributes are loaded for Pydantic validation
-    await db.refresh(user)
+    await db.commit()  # Commit instead of flush+refresh - faster
     
     # Create app tokens
     access_token, refresh_token = await _create_and_store_tokens(db, user)
