@@ -259,8 +259,11 @@ async def process_voice_message(
     
     # Synthesize response audio
     try:
-        # Use emotion-aware voice if we have emotional context
-        if session and session.emotional_context.primary_emotion:
+        # Honor user-selected persona; use emotion mapping only if persona is default
+        chosen_voice = session.voice_persona if session else "default"
+        has_emotion = session and session.emotional_context.primary_emotion
+
+        if has_emotion and chosen_voice == "default":
             response_audio_bytes = await tts_service.synthesize_with_emotion(
                 text=response_text,
                 detected_emotion=session.emotional_context.primary_emotion,
@@ -269,7 +272,7 @@ async def process_voice_message(
         else:
             response_audio_bytes = await tts_service.synthesize(
                 text=response_text,
-                voice=session.voice_persona if session else "default",
+                voice=chosen_voice,
                 output_format=output_format,
             )
         

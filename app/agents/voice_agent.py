@@ -129,8 +129,11 @@ class VoiceDJAgent:
         This will be spoken aloud - keep it concise and natural.
         No lists, no bullet points, no long explanations.
         """
+        tone_guardrails = """
+        Tone: supportive, calm, and plain English. Avoid hype, slang, or phrases like "say less". Keep it human, empathetic, and steady.
+        """
         
-        return f"{base_prompt}\n\nCURRENT PHASE: {session.phase.value}\n{phase_context}{emotional_context}{length_constraint}"
+        return f"{base_prompt}\n\nCURRENT PHASE: {session.phase.value}\n{phase_context}{emotional_context}{tone_guardrails}{length_constraint}"
     
     def _truncate_response(self, response: str) -> str:
         """Ensure response is within voice length limits."""
@@ -211,8 +214,9 @@ class VoiceDJAgent:
         else:
             system_prompt += """
             
-            If you suggest music, keep the wording natural and mention the track you'll play.
+            If you suggest music, keep wording gentle and name the track you'll play.
             Only 1 song is needed for voice mode.
+            Avoid hype or slang; stay supportive/neutral.
             """
         
         # Generate response

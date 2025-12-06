@@ -15,29 +15,29 @@ logger = get_logger(__name__)
 settings = get_settings()
 
 
-# Voice personas for the DJ
+# Voice personas (rebranded to remove DJ flair)
 VOICE_PERSONAS = {
     "default": {
-        "name": "Calm DJ",
-        "description": "Warm, calming voice perfect for late-night sessions",
+        "name": "Calm",
+        "description": "Warm, balanced voice for general use",
         "groq_voice": "Arista-PlayAI",
         "google_voice": "en-US-Neural2-D",
     },
     "energetic": {
-        "name": "Energetic DJ",
-        "description": "Upbeat, enthusiastic voice for high-energy moments",
+        "name": "Bright",
+        "description": "Upbeat and present for higher energy",
         "groq_voice": "Fritz-PlayAI",
         "google_voice": "en-US-Neural2-J",
     },
     "soothing": {
-        "name": "Soothing DJ",
-        "description": "Soft, gentle voice for emotional support",
+        "name": "Soothing",
+        "description": "Soft, gentle voice for support",
         "groq_voice": "Celeste-PlayAI",
         "google_voice": "en-US-Neural2-F",
     },
     "friendly": {
-        "name": "Friendly DJ",
-        "description": "Casual, conversational voice for everyday chats",
+        "name": "Friendly",
+        "description": "Casual, conversational tone",
         "groq_voice": "Chip-PlayAI",
         "google_voice": "en-US-Neural2-A",
     },
@@ -251,7 +251,7 @@ class TextToSpeechService:
         Returns:
             Audio data as bytes
         """
-        # Map emotions to voice personas
+        # Map emotions to voice personas (aimed at support/neutral, not hype)
         emotion_voice_map = {
             "sad": "soothing",
             "depressed": "soothing",

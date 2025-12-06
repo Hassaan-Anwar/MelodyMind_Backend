@@ -463,6 +463,8 @@ class SpotifyService:
             elif method == "PUT":
                 headers["Content-Type"] = "application/json"
                 response = await client.put(url, headers=headers, json=data, params=params)
+            elif method == "DELETE":
+                response = await client.delete(url, headers=headers, params=params)
             else:
                 raise ValueError(f"Unsupported method: {method}")
             
@@ -498,6 +500,24 @@ class SpotifyService:
             
             return response.json()
 
+    async def _pick_device(
+        self,
+        access_token: str,
+    ) -> Optional[str]:
+        """Pick an active device if available, otherwise first available."""
+        data = await self._api_request(
+            method="GET",
+            endpoint="/me/player/devices",
+            access_token=access_token,
+        )
+        devices = data.get("devices", []) if isinstance(data, dict) else []
+        if not devices:
+            return None
+        for d in devices:
+            if d.get("is_active"):
+                return d.get("id")
+        return devices[0].get("id")
+
     async def play_track(
         self,
         db: AsyncSession,
@@ -507,13 +527,16 @@ class SpotifyService:
     ) -> None:
         """Start playback of a single track for the user."""
         access_token = await self.get_valid_access_token(db, user_id)
-        params = {"device_id": device_id} if device_id else None
+        effective_device = device_id or await self._pick_device(access_token)
+        if not effective_device:
+            raise SpotifyError("No active Spotify devices available for playback")
+
         await self._api_request(
             method="PUT",
             endpoint="/me/player/play",
             access_token=access_token,
             data={"uris": [track_uri]},
-            params=params,
+            params={"device_id": effective_device},
         )
     
     async def search_track(
