@@ -147,8 +147,6 @@ class TextToSpeechService:
                 return await self._synthesize_groq(text, voice_config, output_format)
             except Exception as e:
                 logger.warning("GROQ TTS failed, trying fallback", error=str(e))
-                if not self._google_client and not self._elevenlabs_api_key:
-                    raise TextToSpeechError(f"GROQ TTS failed: {str(e)}")
         
         # Fallback to Google Cloud TTS
         if self._google_client:
