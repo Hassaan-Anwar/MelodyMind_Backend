@@ -202,7 +202,9 @@ async def spotify_auth(
     """
     import httpx
     from app.utils.encryption import encrypt_token
-    
+    print("CLIENT_ID:", repr(settings.spotify_client_id))
+    print("CLIENT_SECRET_LENGTH:", len(settings.spotify_client_secret or ""))
+
     # Use provided redirect_uri or default
     redirect_uri = auth_data.redirect_uri
     if not redirect_uri:
