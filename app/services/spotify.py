@@ -485,6 +485,10 @@ class SpotifyService:
                 else:
                     raise SpotifyRateLimitError(retry_after)
             
+            if response.status_code == 401:
+                # Explicitly surface auth failure so caller can refresh/reconnect
+                raise SpotifyAuthError("Spotify access token invalid or expired")
+
             if response.status_code >= 400:
                 logger.error(
                     "Spotify API error",

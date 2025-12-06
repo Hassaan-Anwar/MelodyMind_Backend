@@ -22,6 +22,9 @@ class SongResult:
     spotify_id: Optional[str] = None
     album: Optional[str] = None
     score: float = 0.0
+    preview_url: Optional[str] = None
+    cover_image: Optional[str] = None
+    duration_ms: Optional[int] = None
     
     def to_dict(self) -> dict:
         """Convert to dictionary for JSON serialization."""
@@ -32,6 +35,9 @@ class SongResult:
             "spotify_id": self.spotify_id,
             "album": self.album,
             "score": self.score,
+            "preview_url": self.preview_url,
+            "cover_image": self.cover_image,
+            "duration_ms": self.duration_ms,
         }
 
 
@@ -127,6 +133,9 @@ class MusicSearchService:
                     spotify_id=metadata.get("spotify_id"),
                     album=metadata.get("album"),
                     score=match.get("score", 0.0),
+                    preview_url=metadata.get("preview_url"),
+                    cover_image=metadata.get("cover_image"),
+                    duration_ms=metadata.get("duration_ms"),
                 )
                 results.append(result)
             
@@ -183,6 +192,9 @@ class MusicSearchService:
                     spotify_id=metadata.get("spotify_id"),
                     album=metadata.get("album"),
                     score=match.get("score", 0.0),
+                    preview_url=metadata.get("preview_url"),
+                    cover_image=metadata.get("cover_image"),
+                    duration_ms=metadata.get("duration_ms"),
                 )
                 results.append(result)
             

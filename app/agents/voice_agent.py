@@ -250,8 +250,14 @@ class VoiceDJAgent:
             )
         
         # Clean and truncate response for voice
-        # Don't append song details since the LLM often gets them wrong; UI will show the correct track
         clean_response = self._truncate_response(response)
+
+        # If we actually generated a playlist, override the spoken line to match the exact song selected
+        if generated_playlist and generated_playlist.songs:
+            first_song = generated_playlist.songs[0]
+            # Keep it short and factual to avoid mismatch between voice and actual track
+            aligned_line = f"I'm putting on {first_song.title} by {first_song.artist}."
+            clean_response = self._truncate_response(aligned_line)
         
         # Update session state
         await self.session_manager.update_session(
@@ -316,6 +322,12 @@ class VoiceDJAgent:
             for result in search_results:
                 # SongResult is a dataclass; use attribute access
                 # Fallback to empty strings when data is missing
+                spotify_uri = None
+                spotify_id = getattr(result, "spotify_id", None)
+                if spotify_id:
+                    # Normalize to full Spotify track URI for playback
+                    spotify_uri = f"spotify:track:{spotify_id}" if not str(spotify_id).startswith("spotify:") else spotify_id
+
                 songs.append(
                     PlaylistSong(
                         id=getattr(result, "track_id", ""),
@@ -323,7 +335,7 @@ class VoiceDJAgent:
                         artist=getattr(result, "artist", "Unknown"),
                         album=getattr(result, "album", None),
                         duration_ms=getattr(result, "duration_ms", None),
-                        spotify_uri=getattr(result, "spotify_id", None),
+                        spotify_uri=spotify_uri,
                         preview_url=getattr(result, "preview_url", None),
                         cover_image=getattr(result, "cover_image", None),
                         similarity_score=getattr(result, "score", None),
