@@ -30,9 +30,9 @@ from app.utils.logger import get_logger
 
 logger = get_logger(__name__)
 
-# Maximum response length for voice (to keep responses under 30 seconds)
-MAX_VOICE_RESPONSE_WORDS = 75
-MAX_VOICE_RESPONSE_CHARS = 450
+# Maximum response length for voice (to keep responses under 20 seconds)
+MAX_VOICE_RESPONSE_WORDS = 50
+MAX_VOICE_RESPONSE_CHARS = 300
 
 
 class VoiceDJAgent:
