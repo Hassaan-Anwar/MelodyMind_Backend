@@ -460,6 +460,9 @@ class SpotifyService:
             elif method == "POST":
                 headers["Content-Type"] = "application/json"
                 response = await client.post(url, headers=headers, json=data)
+            elif method == "PUT":
+                headers["Content-Type"] = "application/json"
+                response = await client.put(url, headers=headers, json=data, params=params)
             else:
                 raise ValueError(f"Unsupported method: {method}")
             
@@ -494,6 +497,24 @@ class SpotifyService:
                 return {}
             
             return response.json()
+
+    async def play_track(
+        self,
+        db: AsyncSession,
+        user_id: UUID,
+        track_uri: str,
+        device_id: Optional[str] = None,
+    ) -> None:
+        """Start playback of a single track for the user."""
+        access_token = await self.get_valid_access_token(db, user_id)
+        params = {"device_id": device_id} if device_id else None
+        await self._api_request(
+            method="PUT",
+            endpoint="/me/player/play",
+            access_token=access_token,
+            data={"uris": [track_uri]},
+            params=params,
+        )
     
     async def search_track(
         self,

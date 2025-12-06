@@ -177,6 +177,41 @@ class DatabaseManager:
         except Exception as e:
             await self.session.rollback()
             print(f"\n❌ Error clearing table: {str(e)}")
+
+    async def clear_all_tables(self) -> None:
+        """Clear all data from every table (ordered to respect FK constraints)."""
+        print("\n⚠️  WARNING: This will delete ALL DATA from all tables.")
+        confirm = input("Type 'DELETE ALL' to confirm: ").strip()
+
+        if confirm != "DELETE ALL":
+            print("❌ Deletion cancelled")
+            return
+
+        # Deletion order to avoid foreign key violations
+        deletion_order = [
+            "playlist_songs",
+            "messages",
+            "playlists",
+            "chats",
+            "refresh_tokens",
+            "users",
+        ]
+
+        try:
+            from sqlalchemy import delete
+            total_deleted = 0
+
+            for table_name in deletion_order:
+                model = TABLES[table_name]["model"]
+                result = await self.session.execute(delete(model))
+                total_deleted += result.rowcount or 0
+
+            await self.session.commit()
+            print("\n✅ Successfully cleared all tables")
+            print(f"   Total rows deleted: {total_deleted}")
+        except Exception as e:
+            await self.session.rollback()
+            print(f"\n❌ Error clearing all tables: {str(e)}")
     
     async def get_table_statistics(self) -> None:
         """Show statistics for all tables."""
@@ -342,7 +377,8 @@ async def main_menu():
             print("3. View detailed information about a specific table")
             print("4. View data entries in a table")
             print("5. Clear a table (delete all data)")
-            print("6. Exit")
+            print("6. Clear ALL tables (delete everything)")
+            print("7. Exit")
             print("-"*80)
             
             choice = input("\nEnter your choice (1-6): ").strip()
@@ -377,6 +413,9 @@ async def main_menu():
                 await db_manager.clear_table(table_choice)
             
             elif choice == "6":
+                await db_manager.clear_all_tables()
+            
+            elif choice == "7":
                 print("\n👋 Goodbye!")
                 break
             

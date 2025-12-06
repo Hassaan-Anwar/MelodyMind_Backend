@@ -65,6 +65,12 @@ class SpotifyDisconnectResponse(BaseModel):
     message: str
 
 
+class SpotifyPlayRequest(BaseModel):
+    """Request to start playback of a track."""
+    track_uri: str
+    device_id: Optional[str] = None
+
+
 # ============================================================================
 # OAuth Flow Endpoints
 # ============================================================================
@@ -271,6 +277,46 @@ async def disconnect_spotify(
         message="Spotify account disconnected. Note: To fully revoke access, "
                 "visit your Spotify account settings.",
     )
+
+
+# ============================================================================
+# Playback Endpoint
+# ============================================================================
+
+@router.post("/play")
+async def play_track(
+    request: SpotifyPlayRequest,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+    spotify_service: SpotifyService = Depends(get_spotify_service),
+):
+    """Start playback of a specific Spotify track for the current user."""
+    if not current_user.spotify_access_token:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Spotify account not connected. Please connect your Spotify account first.",
+        )
+
+    try:
+        await spotify_service.play_track(
+            db=db,
+            user_id=current_user.id,
+            track_uri=request.track_uri,
+            device_id=request.device_id,
+        )
+        return {"success": True}
+    except SpotifyAuthError as e:
+        logger.error("Spotify auth error during playback", error=str(e))
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Spotify authentication failed. Please reconnect your account.",
+        )
+    except SpotifyError as e:
+        logger.error("Spotify error during playback", error=str(e))
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to start playback: {str(e)}",
+        )
 
 
 # ============================================================================

@@ -224,6 +224,7 @@ async def process_voice_message(
         transcript = await stt_service.transcribe(
             audio_bytes=audio_bytes,
             format=audio_format,
+            language="en",  # enforce English transcription
         )
         
         if not transcript:
