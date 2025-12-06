@@ -198,14 +198,21 @@ class VoiceDJAgent:
         # Get voice-specific system prompt
         system_prompt = self._build_voice_system_prompt(session)
         
-        # Check if we should allow music suggestions
-        allow_music = self.session_manager.is_ready_for_music(session)
+        # Decide if music suggestions are allowed for this turn
+        explicit_music_request = self._is_direct_music_request(user_message)
+        allow_music = self.should_suggest_music(session, user_message)
         
         if not allow_music:
             system_prompt += """
             
             IMPORTANT: Do NOT suggest music yet. Focus on the conversation.
             We need to understand the user better first. No playlist blocks.
+            """
+        else:
+            system_prompt += """
+            
+            If you suggest music, keep the wording natural and mention the track you'll play.
+            Only 1 song is needed for voice mode.
             """
         
         # Generate response
@@ -219,8 +226,14 @@ class VoiceDJAgent:
         # Extract playlist if present
         playlist_data = extract_playlist_from_response(response) if allow_music else None
         
-        # Clean and truncate response for voice
-        clean_response = self._truncate_response(response)
+        # Fallback: if user explicitly asked for music but LLM did not return a playlist
+        if allow_music and not playlist_data and explicit_music_request:
+            playlist_data = {
+                "generate": True,
+                "title": "DJ Pick",
+                "description": "Handpicked for what you just asked",
+                "query": user_message,
+            }
         
         # Generate playlist if data present
         generated_playlist: Optional[GeneratedPlaylist] = None
@@ -231,6 +244,13 @@ class VoiceDJAgent:
                 playlist_data=playlist_data,
                 max_songs=1,
             )
+        
+        # Clean and truncate response for voice, and add a cue if a song was queued
+        clean_response = self._truncate_response(response)
+        if generated_playlist and generated_playlist.songs:
+            first_song = generated_playlist.songs[0]
+            song_line = f"Up next: {first_song.title} by {first_song.artist}."
+            clean_response = self._truncate_response(f"{clean_response} {song_line}")
         
         # Update session state
         await self.session_manager.update_session(
@@ -325,36 +345,49 @@ class VoiceDJAgent:
     def should_suggest_music(self, session: VoiceSession, user_message: str) -> bool:
         """
         Determine if this is a good moment to suggest music.
-        
-        Args:
-            session: The voice session
-            user_message: Current user message
-            
-        Returns:
-            True if music suggestion is appropriate
         """
-        # Check session manager's assessment
-        if not self.session_manager.is_ready_for_music(session):
-            return False
-        
-        # Check for explicit requests
-        music_request_phrases = [
-            "play", "music", "song", "playlist", "listen",
-            "put on", "something to", "need some music",
-        ]
         message_lower = user_message.lower()
+        music_request_phrases = [
+            "play",
+            "music",
+            "song",
+            "playlist",
+            "listen",
+            "put on",
+            "something to",
+            "need some music",
+        ]
+
+        # If the user explicitly asks for music, honor it immediately
         if any(phrase in message_lower for phrase in music_request_phrases):
             return True
-        
-        # Check emotional readiness
+
+        # Otherwise rely on session readiness and conversation phase
+        if self.session_manager.is_ready_for_music(session):
+            return True
+
         if session.emotional_context.ready_for_music:
             return True
-        
-        # Default based on phase
+
         return session.phase in [
             ConversationPhase.TRANSITION,
             ConversationPhase.MUSIC_READY,
+            ConversationPhase.LISTENING,
         ]
+
+    def _is_direct_music_request(self, user_message: str) -> bool:
+        """Detect if the user explicitly asked to play music (keyword-only)."""
+        message_lower = user_message.lower()
+        direct_phrases = [
+            "play",
+            "song",
+            "playlist",
+            "put on",
+            "listen",
+            "spin",
+            "queue",
+        ]
+        return any(phrase in message_lower for phrase in direct_phrases)
     
     async def generate_session_summary(self, session: VoiceSession) -> str:
         """Generate a brief summary when session ends."""
