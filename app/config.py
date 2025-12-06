@@ -58,8 +58,8 @@ class Settings(BaseSettings):
     # Image Processing
     max_image_size_mb: int = 10
     allowed_image_types: str = "image/jpeg,image/png,image/webp"
-    spotify_redirect_uri: str = "https://melodymind-production.up.railway.app/api/spotify/auth/callback"
-    
+    spotify_redirect_uri: str = "http://localhost:8000/api/spotify/auth/callback"
+    spotify_redirect_uri: str = "http://192.168.18.177:8000/api/spotify/auth/callback"
     # Nomic
     nomic_api_key: str
     
