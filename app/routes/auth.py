@@ -303,7 +303,10 @@ async def spotify_auth(
     user.spotify_refresh_token = encrypt_token(spotify_refresh_token)
     user.spotify_token_expires_at = datetime.now(timezone.utc) + timedelta(seconds=expires_in)
     
-    await db.commit()  # Commit instead of flush+refresh - faster
+    await db.flush()
+    
+    # Refresh user to ensure all attributes are loaded
+    await db.refresh(user)
     
     # Create app tokens
     access_token, refresh_token = await _create_and_store_tokens(db, user)
