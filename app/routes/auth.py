@@ -331,6 +331,7 @@ async def refresh_tokens(
     try:
         payload = auth_service.decode_token(refresh_data.refresh_token)
     except ValueError as e:
+        logger.warning("Refresh token decode failed", error=str(e))
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail=str(e),
@@ -338,6 +339,7 @@ async def refresh_tokens(
     
     # Verify token type
     if payload.get("type") != "refresh":
+        logger.warning("Invalid token type in refresh request", token_type=payload.get("type"))
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid token type",
@@ -354,6 +356,7 @@ async def refresh_tokens(
     db_token = result.scalar_one_or_none()
     
     if db_token is None:
+        logger.warning("Refresh token not found in database or already revoked", token_hash=token_hash[:16])
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Refresh token not found or already revoked",
@@ -361,6 +364,7 @@ async def refresh_tokens(
     
     # Check if token is expired
     if db_token.expires_at < datetime.now(timezone.utc):
+        logger.warning("Refresh token expired", expires_at=db_token.expires_at.isoformat())
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Refresh token has expired",
