@@ -259,22 +259,13 @@ async def process_voice_message(
     
     # Synthesize response audio
     try:
-        # Honor user-selected persona; use emotion mapping only if persona is default
+        # Always use the user-selected voice persona to avoid switching mid-session
         chosen_voice = session.voice_persona if session else "default"
-        has_emotion = session and session.emotional_context.primary_emotion
-
-        if has_emotion and chosen_voice == "default":
-            response_audio_bytes = await tts_service.synthesize_with_emotion(
-                text=response_text,
-                detected_emotion=session.emotional_context.primary_emotion,
-                output_format=output_format,
-            )
-        else:
-            response_audio_bytes = await tts_service.synthesize(
-                text=response_text,
-                voice=chosen_voice,
-                output_format=output_format,
-            )
+        response_audio_bytes = await tts_service.synthesize(
+            text=response_text,
+            voice=chosen_voice,
+            output_format=output_format,
+        )
         
         response_audio = base64.b64encode(response_audio_bytes).decode("utf-8")
         audio_duration = tts_service.estimate_duration(response_text)
@@ -306,6 +297,30 @@ async def process_voice_message(
         )
     
     processing_time = int((time.time() - start_time) * 1000)
+    
+    # Auto-start playback if a playlist with Spotify URI is returned and user is connected
+    if voice_playlist and voice_playlist.songs and current_user.spotify_access_token:
+        first_track = voice_playlist.songs[0]
+        if first_track.spotify_uri:
+            try:
+                from app.services.spotify import get_spotify_service
+                spotify_service = get_spotify_service()
+                await spotify_service.play_track(
+                    db=db,
+                    user_id=current_user.id,
+                    track_uri=first_track.spotify_uri,
+                )
+                logger.info(
+                    "Auto-started Spotify playback",
+                    session_id=str(session_id),
+                    track_uri=first_track.spotify_uri,
+                )
+            except Exception as e:
+                logger.warning(
+                    "Failed to auto-start playback",
+                    session_id=str(session_id),
+                    error=str(e),
+                )
     
     logger.info(
         "Voice message processed",

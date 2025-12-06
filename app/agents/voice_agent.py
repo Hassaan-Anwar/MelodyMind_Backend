@@ -249,12 +249,9 @@ class VoiceDJAgent:
                 max_songs=1,
             )
         
-        # Clean and truncate response for voice, and add a cue if a song was queued
+        # Clean and truncate response for voice
+        # Don't append song details since the LLM often gets them wrong; UI will show the correct track
         clean_response = self._truncate_response(response)
-        if generated_playlist and generated_playlist.songs:
-            first_song = generated_playlist.songs[0]
-            song_line = f"Up next: {first_song.title} by {first_song.artist}."
-            clean_response = self._truncate_response(f"{clean_response} {song_line}")
         
         # Update session state
         await self.session_manager.update_session(
