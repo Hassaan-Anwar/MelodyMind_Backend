@@ -530,18 +530,26 @@ class SpotifyService:
         device_id: Optional[str] = None,
     ) -> None:
         """Start playback of a single track for the user."""
-        access_token = await self.get_valid_access_token(db, user_id)
-        effective_device = device_id or await self._pick_device(access_token)
-        if not effective_device:
-            raise SpotifyError("No active Spotify devices available for playback")
+        async def _play_with_token(token: str):
+            effective_device_inner = device_id or await self._pick_device(token)
+            if not effective_device_inner:
+                raise SpotifyError("No active Spotify devices available for playback")
 
-        await self._api_request(
-            method="PUT",
-            endpoint="/me/player/play",
-            access_token=access_token,
-            data={"uris": [track_uri]},
-            params={"device_id": effective_device},
-        )
+            await self._api_request(
+                method="PUT",
+                endpoint="/me/player/play",
+                access_token=token,
+                data={"uris": [track_uri]},
+                params={"device_id": effective_device_inner},
+            )
+
+        access_token = await self.get_valid_access_token(db, user_id)
+        try:
+            await _play_with_token(access_token)
+        except SpotifyAuthError:
+            # Refresh and retry once
+            new_token = await self.refresh_access_token(db, user_id)
+            await _play_with_token(new_token)
     
     async def search_track(
         self,

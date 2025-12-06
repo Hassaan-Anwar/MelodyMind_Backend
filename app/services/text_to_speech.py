@@ -162,9 +162,14 @@ class TextToSpeechService:
             try:
                 return await self._synthesize_elevenlabs(text, voice_config, output_format)
             except Exception as e:
-                logger.error("ElevenLabs TTS failed", error=str(e))
+                logger.warning("ElevenLabs TTS failed, trying gTTS", error=str(e))
 
-        raise TextToSpeechError("All TTS providers failed")
+        # Final fallback: gTTS (requires internet, no auth)
+        try:
+            return await self._synthesize_gtts(text, output_format)
+        except Exception as e:
+            logger.error("gTTS fallback failed", error=str(e))
+            raise TextToSpeechError("All TTS providers failed")
         
         raise TextToSpeechError("No TTS providers available")
     
@@ -246,6 +251,28 @@ class TextToSpeechService:
         )
         
         return response.audio_content
+
+    async def _synthesize_gtts(
+        self,
+        text: str,
+        output_format: str,
+    ) -> bytes:
+        """Final fallback using gTTS (Google translate TTS)."""
+        try:
+            from gtts import gTTS
+        except ImportError as e:
+            raise TextToSpeechError("gTTS not installed") from e
+
+        loop = asyncio.get_event_loop()
+
+        def _generate_bytes() -> bytes:
+            tts = gTTS(text=text, lang="en")
+            buf = io.BytesIO()
+            tts.write_to_fp(buf)
+            return buf.getvalue()
+
+        audio_bytes = await loop.run_in_executor(None, _generate_bytes)
+        return audio_bytes
 
     async def _synthesize_elevenlabs(
         self,
