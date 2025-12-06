@@ -8,6 +8,8 @@ import base64
 import io
 from typing import Dict, List, Optional, Tuple
 
+import httpx
+
 from app.config import get_settings
 from app.utils.logger import get_logger
 
@@ -22,24 +24,28 @@ VOICE_PERSONAS = {
         "description": "Warm, balanced voice for general use",
         "groq_voice": "Arista-PlayAI",
         "google_voice": "en-US-Neural2-D",
+        "elevenlabs_voice": "Rachel",
     },
     "energetic": {
         "name": "Bright",
         "description": "Upbeat and present for higher energy",
         "groq_voice": "Fritz-PlayAI",
         "google_voice": "en-US-Neural2-J",
+        "elevenlabs_voice": "Clyde",
     },
     "soothing": {
         "name": "Soothing",
         "description": "Soft, gentle voice for support",
         "groq_voice": "Celeste-PlayAI",
         "google_voice": "en-US-Neural2-F",
+        "elevenlabs_voice": "Bella",
     },
     "friendly": {
         "name": "Friendly",
         "description": "Casual, conversational tone",
         "groq_voice": "Chip-PlayAI",
         "google_voice": "en-US-Neural2-A",
+        "elevenlabs_voice": "Sam",
     },
 }
 
@@ -63,6 +69,7 @@ class TextToSpeechService:
         """Initialize the text-to-speech service."""
         self._groq_client = None
         self._google_client = None
+        self._elevenlabs_api_key = settings.elevenlabs_api_key if hasattr(settings, "elevenlabs_api_key") else None
         self._default_voice = "default"
         
         # Initialize GROQ client
@@ -140,7 +147,7 @@ class TextToSpeechService:
                 return await self._synthesize_groq(text, voice_config, output_format)
             except Exception as e:
                 logger.warning("GROQ TTS failed, trying fallback", error=str(e))
-                if not self._google_client:
+                if not self._google_client and not self._elevenlabs_api_key:
                     raise TextToSpeechError(f"GROQ TTS failed: {str(e)}")
         
         # Fallback to Google Cloud TTS
@@ -148,8 +155,16 @@ class TextToSpeechService:
             try:
                 return await self._synthesize_google(text, voice_config, output_format)
             except Exception as e:
-                logger.error("Google TTS also failed", error=str(e))
-                raise TextToSpeechError(f"All TTS providers failed: {str(e)}")
+                logger.warning("Google TTS failed, trying ElevenLabs", error=str(e))
+
+        # Fallback to ElevenLabs if configured
+        if self._elevenlabs_api_key:
+            try:
+                return await self._synthesize_elevenlabs(text, voice_config, output_format)
+            except Exception as e:
+                logger.error("ElevenLabs TTS failed", error=str(e))
+
+        raise TextToSpeechError("All TTS providers failed")
         
         raise TextToSpeechError("No TTS providers available")
     
@@ -231,6 +246,40 @@ class TextToSpeechService:
         )
         
         return response.audio_content
+
+    async def _synthesize_elevenlabs(
+        self,
+        text: str,
+        voice_config: Dict[str, str],
+        output_format: str,
+    ) -> bytes:
+        """Synthesize using ElevenLabs if GROQ and Google fail."""
+        if not self._elevenlabs_api_key:
+            raise TextToSpeechError("ElevenLabs API key not configured")
+
+        voice_name = voice_config.get("elevenlabs_voice", "Rachel")
+        model_id = "eleven_flash_v2"  # lightweight, fast model
+
+        url = f"https://api.elevenlabs.io/v1/text-to-speech/{voice_name}"
+        headers = {
+            "xi-api-key": self._elevenlabs_api_key,
+            "Content-Type": "application/json",
+            "Accept": "audio/mpeg" if output_format == "mp3" else "audio/wav",
+        }
+        payload = {
+            "text": text,
+            "model_id": model_id,
+            "voice_settings": {
+                "stability": 0.5,
+                "similarity_boost": 0.5,
+            },
+        }
+
+        async with httpx.AsyncClient(timeout=30.0) as client:
+            resp = await client.post(url, headers=headers, json=payload)
+            if resp.status_code >= 400:
+                raise TextToSpeechError(f"ElevenLabs TTS error {resp.status_code}: {resp.text}")
+            return resp.content
     
     async def synthesize_with_emotion(
         self,
