@@ -1,6 +1,8 @@
 """
 Dependencies for FastAPI route handlers.
 Authentication and authorization utilities.
+
+OPTIMIZED: Uses in-memory cache to avoid DB queries on every request.
 """
 from typing import Optional
 from uuid import UUID
@@ -12,6 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database import get_db
 from app.models.user import User
+from app.services.cache import cache_user, get_cached_user
 
 # HTTP Bearer token scheme
 security = HTTPBearer(auto_error=False)
@@ -24,8 +27,8 @@ async def get_current_user(
     """
     Dependency to get the current authenticated user.
     
-    Extracts and validates JWT from Authorization header.
-    Returns the authenticated user or raises 401 if invalid.
+    OPTIMIZED: Uses in-memory cache for repeat requests.
+    Only hits DB on cache miss.
     """
     if credentials is None:
         raise HTTPException(
@@ -58,7 +61,6 @@ async def get_current_user(
             headers={"WWW-Authenticate": "Bearer"},
         )
     
-    # Fetch user from database
     try:
         user_uuid = UUID(user_id)
     except ValueError:
@@ -68,6 +70,25 @@ async def get_current_user(
             headers={"WWW-Authenticate": "Bearer"},
         )
     
+    # Try cache first (instant - no DB query)
+    cached = get_cached_user(user_id)
+    if cached:
+        # Reconstruct User object from cached data
+        user = User(
+            id=user_uuid,
+            email=cached.get("email"),
+            username=cached.get("username"),
+            password_hash=cached.get("password_hash"),
+            google_id=cached.get("google_id"),
+            spotify_access_token=cached.get("spotify_access_token"),
+            spotify_refresh_token=cached.get("spotify_refresh_token"),
+            spotify_token_expires_at=cached.get("spotify_token_expires_at"),
+            spotify_user_id=cached.get("spotify_user_id"),
+        )
+        # Mark as not needing DB sync for read operations
+        return user
+    
+    # Cache miss - fetch from DB
     result = await db.execute(
         select(User).where(User.id == user_uuid)
     )
@@ -79,6 +100,18 @@ async def get_current_user(
             detail="User not found",
             headers={"WWW-Authenticate": "Bearer"},
         )
+    
+    # Cache the user data for next time (5 min TTL)
+    cache_user(user_id, {
+        "email": user.email,
+        "username": user.username,
+        "password_hash": user.password_hash,
+        "google_id": user.google_id,
+        "spotify_access_token": user.spotify_access_token,
+        "spotify_refresh_token": user.spotify_refresh_token,
+        "spotify_token_expires_at": user.spotify_token_expires_at,
+        "spotify_user_id": user.spotify_user_id,
+    })
     
     return user
 

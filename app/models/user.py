@@ -80,18 +80,19 @@ class User(Base):
         nullable=False,
     )
     
-    # Relationships
+    # Relationships - use lazy="raise" to prevent accidental N+1 queries
+    # Always explicitly load relationships with selectinload() when needed
     chats: Mapped[List["Chat"]] = relationship(
         "Chat",
         back_populates="user",
         cascade="all, delete-orphan",
-        lazy="selectin",
+        lazy="raise",  # Was "selectin" - caused massive slowdown
     )
     refresh_tokens: Mapped[List["RefreshToken"]] = relationship(
         "RefreshToken",
         back_populates="user",
         cascade="all, delete-orphan",
-        lazy="selectin",
+        lazy="raise",  # Was "selectin" - caused massive slowdown
     )
     
     def __repr__(self) -> str:

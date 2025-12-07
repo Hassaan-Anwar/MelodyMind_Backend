@@ -20,6 +20,7 @@ from app.services.llm import (
     remove_playlist_from_response,
 )
 from app.services.music_search import get_music_search_service
+from app.services.query_optimizer import get_query_optimizer
 from app.services.voice_session import (
     ConversationPhase,
     VoiceSession,
@@ -63,6 +64,7 @@ class VoiceDJAgent:
         self.prompt_manager = get_prompt_manager()
         self.llm = get_llm_service()
         self.music_search = get_music_search_service()
+        self.query_optimizer = get_query_optimizer()
         
         logger.info("VoiceDJAgent initialized")
 
@@ -304,14 +306,33 @@ class VoiceDJAgent:
         playlist_data: Dict[str, Any],
         max_songs: int = 8,
     ) -> Optional[GeneratedPlaylist]:
-        """Generate a playlist based on LLM output."""
+        """Generate a playlist based on LLM output using smart query optimization."""
         try:
-            query = playlist_data.get("query", "")
-            if not query:
+            raw_query = playlist_data.get("query", "")
+            if not raw_query:
                 return None
 
+            # Build context from session emotional state
+            context = None
+            if session.emotional_context.primary_emotion:
+                context = f"Mood: {session.emotional_context.primary_emotion}, Sentiment: {session.emotional_context.sentiment}"
+            
+            # Use query optimizer to create structured, optimized search queries
+            logger.info("Optimizing voice search query", raw_query=raw_query)
+            optimized = await self.query_optimizer.optimize_query(
+                user_request=raw_query,
+                context=context,
+            )
+            
+            logger.info(
+                "Voice query optimized",
+                primary_query=optimized.primary_query,
+                mood=optimized.mood,
+                energy=optimized.energy,
+            )
+
             search_results = await self.music_search.search_by_text(
-                query=query,
+                query=optimized.primary_query,
                 top_k=max_songs,
             )
             
@@ -346,9 +367,9 @@ class VoiceDJAgent:
             return GeneratedPlaylist(
                 title=playlist_data.get("title", "Voice Session Playlist"),
                 description=playlist_data.get("description", ""),
-                query=query,
+                query=optimized.primary_query,
                 songs=songs,
-                mood=session.emotional_context.primary_emotion,
+                mood=optimized.mood or session.emotional_context.primary_emotion,
             )
             
         except Exception as e:

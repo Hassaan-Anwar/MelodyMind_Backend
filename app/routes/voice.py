@@ -93,6 +93,75 @@ async def get_voice_capabilities(
     )
 
 
+# ============================================================================
+# Transcription-only endpoint (for chat voice input)
+# ============================================================================
+
+from pydantic import BaseModel
+
+class TranscriptionResponse(BaseModel):
+    """Response for transcription-only endpoint."""
+    transcript: str
+    language: Optional[str] = None
+
+
+@router.post("/transcribe", response_model=TranscriptionResponse)
+async def transcribe_audio(
+    audio: UploadFile = File(..., description="Audio file to transcribe"),
+    audio_format: AudioFormat = Form(default=AudioFormat.M4A),
+    current_user: User = Depends(get_current_user),
+    stt_service: SpeechToTextService = Depends(get_speech_to_text_service),
+) -> TranscriptionResponse:
+    """
+    Transcribe audio to text (no AI response).
+    
+    This is a simpler endpoint for converting voice to text,
+    useful for chat voice input where you just need the transcription.
+    """
+    # Validate file size
+    content = await audio.read()
+    if len(content) > MAX_AUDIO_SIZE:
+        raise HTTPException(
+            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+            detail=f"Audio file too large. Maximum size is {MAX_AUDIO_SIZE // (1024*1024)}MB",
+        )
+    
+    if len(content) == 0:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Empty audio file",
+        )
+    
+    try:
+        # Force English transcription to avoid incorrect language detection
+        transcript = await stt_service.transcribe(
+            audio_bytes=content,
+            format=audio_format.value,
+            language="en",  # Force English
+        )
+        
+        if not transcript or not transcript.strip():
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="Could not transcribe audio. Please speak clearly and try again.",
+            )
+        
+        logger.info(
+            "Audio transcribed successfully",
+            user_id=str(current_user.id),
+            transcript_length=len(transcript),
+        )
+        
+        return TranscriptionResponse(transcript=transcript.strip())
+        
+    except SpeechToTextError as e:
+        logger.error("Transcription failed", error=str(e))
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Transcription service error. Please try again.",
+        )
+
+
 @router.post("/session/start", response_model=VoiceSessionResponse)
 async def start_voice_session(
     request: VoiceSessionCreate = None,

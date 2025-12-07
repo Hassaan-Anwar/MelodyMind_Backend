@@ -34,6 +34,8 @@ from app.services.llm import (
 )
 from app.services.music_search import MusicSearchService, get_music_search_service
 from app.services.web_search import WebSearchService, get_web_search_service
+from app.services.query_optimizer import QueryOptimizer, get_query_optimizer
+from app.services.conversation_memory import ConversationMemoryManager, get_conversation_memory_manager
 from app.utils.logger import get_logger
 
 logger = get_logger(__name__)
@@ -55,6 +57,8 @@ class MusicRecommendationAgent:
         llm_service: Optional[LLMService] = None,
         music_search_service: Optional[MusicSearchService] = None,
         web_search_service: Optional[WebSearchService] = None,
+        query_optimizer: Optional[QueryOptimizer] = None,
+        memory_manager: Optional[ConversationMemoryManager] = None,
     ):
         """
         Initialize the music recommendation agent.
@@ -63,10 +67,14 @@ class MusicRecommendationAgent:
             llm_service: LLM service for text generation
             music_search_service: Service for music vector search
             web_search_service: Service for web search
+            query_optimizer: Service for optimizing search queries
+            memory_manager: Service for conversation memory
         """
         self.llm = llm_service or get_llm_service()
         self.music_search = music_search_service or get_music_search_service()
         self.web_search = web_search_service or get_web_search_service()
+        self.query_optimizer = query_optimizer or get_query_optimizer()
+        self.memory_manager = memory_manager or get_conversation_memory_manager()
         self.prompt_manager = get_prompt_manager()
         
         logger.info("MusicRecommendationAgent initialized")
@@ -101,8 +109,11 @@ class MusicRecommendationAgent:
         # Get or create chat
         chat = await self._get_or_create_chat(db, user_id, chat_id, user_message)
         
-        # Get conversation history
+        # Get conversation history from database
         history = await self._get_conversation_history(db, chat.id)
+        
+        # Get conversation context from memory manager
+        conversation_context = await self.memory_manager.get_context_for_chat(chat.id)
         
         # Prepare context from web search if enabled
         web_results = []
@@ -113,8 +124,8 @@ class MusicRecommendationAgent:
                 [{"title": r.title, "content": r.content, "url": r.url} for r in web_results]
             )
         
-        # Build messages for LLM
-        messages = self._build_messages(history, user_message, web_context)
+        # Build messages for LLM with conversation context
+        messages = self._build_messages(history, user_message, web_context, conversation_context)
         
         # Get system prompt based on mode
         system_prompt = self.prompt_manager.get_system_prompt(mode)
@@ -130,6 +141,12 @@ class MusicRecommendationAgent:
         playlist_data = extract_playlist_from_response(response_text)
         clean_response = remove_playlist_from_response(response_text)
         
+        # Determine if we probed or curated
+        probed_user = not (playlist_data and playlist_data.get("generate"))
+        
+        # Detect mood from response (simple heuristic)
+        detected_mood = playlist_data.get("mood") if playlist_data else None
+        
         # Generate playlist if requested
         generated_playlist = None
         if playlist_data and playlist_data.get("generate"):
@@ -142,6 +159,16 @@ class MusicRecommendationAgent:
         
         # Save messages to chat
         await self._save_messages(db, chat.id, user_message, clean_response, generated_playlist)
+        
+        # Update conversation memory with context
+        await self.memory_manager.add_exchange(
+            chat_id=chat.id,
+            user_message=user_message,
+            assistant_message=clean_response,
+            mood=detected_mood,
+            playlist_generated=generated_playlist is not None,
+            probed_user=probed_user,
+        )
         
         # Calculate processing time
         processing_time = int((time.time() - start_time) * 1000)
@@ -500,9 +527,17 @@ class MusicRecommendationAgent:
         history: List[AgentMessage],
         current_message: str,
         web_context: str = "",
+        conversation_context: str = "",
     ) -> List[Dict[str, str]]:
-        """Build message list for LLM."""
+        """Build message list for LLM with conversation context."""
         messages = []
+        
+        # Add conversation context as a system message if available
+        if conversation_context:
+            messages.append({
+                "role": "system", 
+                "content": f"[Conversation Context]\n{conversation_context}"
+            })
         
         # Add history
         for msg in history:
@@ -524,20 +559,57 @@ class MusicRecommendationAgent:
         playlist_data: Dict[str, Any],
         max_songs: int = 10,
     ) -> Optional[GeneratedPlaylist]:
-        """Generate a playlist based on LLM output."""
+        """Generate a playlist based on LLM output using smart query optimization."""
         try:
-            query = playlist_data.get("query", "")
-            if not query:
+            raw_query = playlist_data.get("query", "")
+            if not raw_query:
                 return None
             
-            # Search for matching songs
+            # Use query optimizer to create structured, optimized search queries
+            logger.info("Optimizing search query", raw_query=raw_query)
+            optimized = await self.query_optimizer.optimize_query(
+                user_request=raw_query,
+                context=playlist_data.get("description", ""),
+            )
+            
+            logger.info(
+                "Query optimized",
+                primary_query=optimized.primary_query,
+                alternatives=len(optimized.alternative_queries),
+                mood=optimized.mood,
+                energy=optimized.energy,
+            )
+            
+            # Search with optimized primary query
             search_results = await self.music_search.search_by_text(
-                query=query,
+                query=optimized.primary_query,
                 top_k=max_songs,
             )
             
+            # If primary query yields few results, try alternatives
+            if len(search_results) < max_songs and optimized.alternative_queries:
+                remaining = max_songs - len(search_results)
+                existing_ids = {r.track_id for r in search_results}
+                
+                for alt_query in optimized.alternative_queries[:2]:  # Limit to 2 alternatives
+                    if remaining <= 0:
+                        break
+                    
+                    alt_results = await self.music_search.search_by_text(
+                        query=alt_query,
+                        top_k=remaining + 3,  # Get a few extra to filter duplicates
+                    )
+                    
+                    for result in alt_results:
+                        if result.track_id not in existing_ids:
+                            search_results.append(result)
+                            existing_ids.add(result.track_id)
+                            remaining -= 1
+                            if remaining <= 0:
+                                break
+            
             if not search_results:
-                logger.warning("No songs found for playlist query", query=query)
+                logger.warning("No songs found for playlist query", query=optimized.primary_query)
                 return None
             
             # Convert to playlist songs
@@ -590,10 +662,10 @@ class MusicRecommendationAgent:
                 id=db_playlist.id,
                 title=playlist_data.get("title", "AI Generated Playlist"),
                 description=playlist_data.get("description", ""),
-                query=query,
+                query=optimized.primary_query,
                 songs=songs,
                 total_duration_ms=total_duration if total_duration > 0 else None,
-                mood=playlist_data.get("mood"),
+                mood=optimized.mood or playlist_data.get("mood"),
             )
             
         except Exception as e:

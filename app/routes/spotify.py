@@ -6,7 +6,7 @@ Provides endpoints for:
 - Connection status checking
 - Playlist export to Spotify
 """
-from typing import Optional
+from typing import List, Optional
 from urllib.parse import urlencode
 from uuid import UUID
 
@@ -323,6 +323,69 @@ async def play_track(
 # Status Endpoint
 # ============================================================================
 
+class SpotifyAccessTokenResponse(BaseModel):
+    """Response containing access token for Web Playback SDK."""
+    access_token: str
+    expires_in: int  # Seconds until expiration
+
+
+@router.get("/token", response_model=SpotifyAccessTokenResponse)
+async def get_spotify_access_token(
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+    spotify_service: SpotifyService = Depends(get_spotify_service),
+) -> SpotifyAccessTokenResponse:
+    """
+    Get a valid Spotify access token for the Web Playback SDK.
+    
+    This endpoint refreshes the token if needed and returns a valid
+    access token that can be used by the frontend's Web Playback SDK.
+    
+    Requires the 'streaming' scope which should be part of the OAuth flow.
+    """
+    if not current_user.spotify_access_token:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Spotify account not connected. Please connect your Spotify account first.",
+        )
+
+    try:
+        # Refresh token if needed and get valid access token
+        access_token = await spotify_service.refresh_access_token(db, current_user.id)
+        
+        # Calculate approximate seconds until expiration
+        from datetime import datetime, timezone
+        now = datetime.now(timezone.utc)
+        expires_at = current_user.spotify_token_expires_at
+        if expires_at and expires_at.tzinfo is None:
+            expires_at = expires_at.replace(tzinfo=timezone.utc)
+        
+        expires_in = int((expires_at - now).total_seconds()) if expires_at else 3600
+        expires_in = max(expires_in, 0)  # Don't return negative
+        
+        logger.debug(
+            "Spotify access token provided for Web Playback SDK",
+            user_id=str(current_user.id),
+            expires_in=expires_in,
+        )
+        
+        return SpotifyAccessTokenResponse(
+            access_token=access_token,
+            expires_in=expires_in,
+        )
+        
+    except SpotifyAuthError as e:
+        logger.error(
+            "Failed to get Spotify access token",
+            user_id=str(current_user.id),
+            error=str(e),
+        )
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Spotify authentication failed. Please reconnect your account.",
+        )
+
+
 @router.get("/status", response_model=SpotifyStatusResponse)
 async def get_spotify_status(
     current_user: User = Depends(get_current_user),
@@ -481,6 +544,283 @@ async def export_playlist_to_spotify(
 
 
 # ============================================================================
+# Playback Control Endpoints
+# ============================================================================
+
+class SpotifyPlayerStateResponse(BaseModel):
+    """Response containing current Spotify player state."""
+    is_playing: bool
+    track_name: Optional[str] = None
+    artist_name: Optional[str] = None
+    album_name: Optional[str] = None
+    album_art_url: Optional[str] = None
+    track_uri: Optional[str] = None
+    progress_ms: int = 0
+    duration_ms: int = 0
+    device_id: Optional[str] = None
+    device_name: Optional[str] = None
+
+
+class SpotifyDevicesResponse(BaseModel):
+    """Response containing available Spotify devices."""
+    devices: list
+
+
+@router.get("/player/state", response_model=SpotifyPlayerStateResponse)
+async def get_player_state(
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+    spotify_service: SpotifyService = Depends(get_spotify_service),
+) -> SpotifyPlayerStateResponse:
+    """
+    Get current Spotify playback state.
+    OPTIMIZED: Uses cache-first approach for instant token lookup.
+    """
+    if not current_user.spotify_access_token:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Spotify account not connected.",
+        )
+
+    try:
+        # Try cache first - O(1), instant
+        access_token = get_cached_spotify_token(str(current_user.id))
+        if not access_token:
+            # Cache miss - get valid token (may refresh)
+            access_token = await spotify_service.get_valid_access_token(db, current_user.id)
+        
+        state = await spotify_service.get_player_state(access_token)
+        return SpotifyPlayerStateResponse(**state)
+    except SpotifyAuthError as e:
+        logger.error("Spotify auth error getting player state", error=str(e))
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Spotify authentication failed.",
+        )
+    except SpotifyError as e:
+        logger.error("Spotify error getting player state", error=str(e))
+        return SpotifyPlayerStateResponse(is_playing=False)
+
+
+@router.get("/player/devices", response_model=SpotifyDevicesResponse)
+async def get_devices(
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+    spotify_service: SpotifyService = Depends(get_spotify_service),
+) -> SpotifyDevicesResponse:
+    """Get list of available Spotify devices."""
+    if not current_user.spotify_access_token:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Spotify account not connected.",
+        )
+
+    try:
+        access_token = await spotify_service.get_valid_access_token(db, current_user.id)
+        devices = await spotify_service.get_devices(access_token)
+        return SpotifyDevicesResponse(devices=devices)
+    except SpotifyAuthError as e:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Spotify authentication failed.")
+    except SpotifyError as e:
+        return SpotifyDevicesResponse(devices=[])
+
+
+# ============================================================================
+# ULTRA-FAST Playback Controls (< 1 second response time)
+# These endpoints skip unnecessary DB queries and use direct Spotify calls
+# Cache-first approach: check in-memory cache before decrypting token
+# ============================================================================
+
+from app.utils.encryption import decrypt_token
+from app.services.cache import get_cached_spotify_token, cache_spotify_token
+
+
+@router.post("/player/pause")
+async def pause_playback(
+    current_user: User = Depends(get_current_user),
+    spotify_service: SpotifyService = Depends(get_spotify_service),
+):
+    """
+    Ultra-fast pause - direct Spotify call with 2s timeout.
+    Uses in-memory cache first (O(1)), falls back to decryption.
+    """
+    if not current_user.spotify_access_token:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Spotify not connected")
+
+    try:
+        # Try cache first - O(1), instant
+        access_token = get_cached_spotify_token(str(current_user.id))
+        if not access_token:
+            # Cache miss - decrypt and cache
+            access_token = decrypt_token(current_user.spotify_access_token)
+            cache_spotify_token(str(current_user.id), access_token)
+        
+        success = await spotify_service.fast_pause(access_token)
+        return {"success": success}
+    except Exception:
+        return {"success": False}
+
+
+@router.post("/player/resume")
+async def resume_playback(
+    current_user: User = Depends(get_current_user),
+    spotify_service: SpotifyService = Depends(get_spotify_service),
+):
+    """
+    Ultra-fast resume - direct Spotify call with 2s timeout.
+    Uses in-memory cache first (O(1)), falls back to decryption.
+    """
+    if not current_user.spotify_access_token:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Spotify not connected")
+
+    try:
+        # Try cache first - O(1), instant
+        access_token = get_cached_spotify_token(str(current_user.id))
+        if not access_token:
+            access_token = decrypt_token(current_user.spotify_access_token)
+            cache_spotify_token(str(current_user.id), access_token)
+        
+        success = await spotify_service.fast_resume(access_token)
+        return {"success": success}
+    except Exception:
+        return {"success": False}
+
+
+class FastPlayRequest(BaseModel):
+    """Request for ultra-fast track playback."""
+    track_uri: str
+    device_id: Optional[str] = None
+
+
+@router.post("/player/fast-play")
+async def fast_play_track(
+    request: FastPlayRequest,
+    current_user: User = Depends(get_current_user),
+    spotify_service: SpotifyService = Depends(get_spotify_service),
+):
+    """
+    Ultra-fast play track - direct Spotify call with 3s timeout.
+    Uses in-memory cache first (O(1)), falls back to decryption.
+    Skips device lookup entirely for maximum speed.
+    """
+    if not current_user.spotify_access_token:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Spotify not connected")
+
+    try:
+        # Try cache first - O(1), instant
+        access_token = get_cached_spotify_token(str(current_user.id))
+        if not access_token:
+            # Cache miss - decrypt and cache
+            access_token = decrypt_token(current_user.spotify_access_token)
+            cache_spotify_token(str(current_user.id), access_token)
+        
+        success = await spotify_service.fast_play(access_token, request.track_uri, request.device_id)
+        return {"success": success}
+    except Exception as e:
+        logger.debug(f"Fast play failed: {e}")
+        return {"success": False}
+
+
+@router.post("/player/next")
+async def skip_to_next(
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+    spotify_service: SpotifyService = Depends(get_spotify_service),
+):
+    """Skip to next track."""
+    if not current_user.spotify_access_token:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Spotify account not connected.")
+
+    try:
+        access_token = await spotify_service.get_valid_access_token(db, current_user.id)
+        await spotify_service.skip_to_next(access_token)
+        return {"success": True}
+    except SpotifyAuthError as e:
+        logger.error("Spotify auth error skipping next", error=str(e))
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=str(e))
+    except SpotifyError as e:
+        logger.error("Spotify error skipping to next", error=str(e))
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=str(e))
+
+
+@router.post("/player/previous")
+async def skip_to_previous(
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+    spotify_service: SpotifyService = Depends(get_spotify_service),
+):
+    """Skip to previous track."""
+    if not current_user.spotify_access_token:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Spotify account not connected.")
+
+    try:
+        access_token = await spotify_service.get_valid_access_token(db, current_user.id)
+        await spotify_service.skip_to_previous(access_token)
+        return {"success": True}
+    except SpotifyAuthError as e:
+        logger.error("Spotify auth error skipping previous", error=str(e))
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=str(e))
+    except SpotifyError as e:
+        logger.error("Spotify error skipping to previous", error=str(e))
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=str(e))
+
+
+class SeekRequest(BaseModel):
+    position_ms: int
+
+
+@router.post("/player/seek")
+async def seek_to_position(
+    request: SeekRequest,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+    spotify_service: SpotifyService = Depends(get_spotify_service),
+):
+    """Seek to a position in the current track."""
+    if not current_user.spotify_access_token:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Spotify account not connected.")
+
+    try:
+        access_token = await spotify_service.get_valid_access_token(db, current_user.id)
+        await spotify_service.seek_to_position(access_token, request.position_ms)
+        return {"success": True}
+    except SpotifyAuthError as e:
+        logger.error("Spotify auth error seeking", error=str(e))
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=str(e))
+    except SpotifyError as e:
+        logger.error("Spotify error seeking", error=str(e))
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=str(e))
+
+
+class TransferPlaybackRequest(BaseModel):
+    device_id: str
+    play: bool = True
+
+
+@router.post("/player/transfer")
+async def transfer_playback(
+    request: TransferPlaybackRequest,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+    spotify_service: SpotifyService = Depends(get_spotify_service),
+):
+    """Transfer playback to a specific device."""
+    if not current_user.spotify_access_token:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Spotify account not connected.")
+
+    try:
+        access_token = await spotify_service.get_valid_access_token(db, current_user.id)
+        await spotify_service.transfer_playback(access_token, request.device_id, request.play)
+        return {"success": True}
+    except SpotifyAuthError as e:
+        logger.error("Spotify auth error transferring playback", error=str(e))
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=str(e))
+    except SpotifyError as e:
+        logger.error("Spotify error transferring playback", error=str(e))
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=str(e))
+
+
+# ============================================================================
 # Additional Utility Endpoints
 # ============================================================================
 
@@ -529,3 +869,247 @@ async def refresh_spotify_token(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Failed to refresh token. Please reconnect your Spotify account.",
         )
+
+
+# ============================================================================
+# User Personalization Endpoints
+# Get user's listening data for profile and recommendations
+# ============================================================================
+
+class TopArtist(BaseModel):
+    """Top artist from Spotify listening history."""
+    id: str
+    name: str
+    image_url: Optional[str] = None
+    genres: List[str] = []
+
+
+class TopTrack(BaseModel):
+    """Top track from Spotify listening history."""
+    id: str
+    name: str
+    artist: str
+    album: str
+    image_url: Optional[str] = None
+
+
+class RecentlyPlayed(BaseModel):
+    """Recently played track."""
+    track_name: str
+    artist_name: str
+    played_at: str
+    image_url: Optional[str] = None
+
+
+class UserMusicProfileResponse(BaseModel):
+    """User's music profile data from Spotify."""
+    top_artists: List[TopArtist] = []
+    top_tracks: List[TopTrack] = []
+    top_genres: List[str] = []
+    recently_played: List[RecentlyPlayed] = []
+
+
+@router.get("/user/music-profile", response_model=UserMusicProfileResponse)
+async def get_user_music_profile(
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+    spotify_service: SpotifyService = Depends(get_spotify_service),
+):
+    """
+    Get user's music profile including top artists, tracks, and genres.
+    Uses user-top-read and user-read-recently-played scopes.
+    """
+    if not current_user.spotify_access_token:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Spotify not connected")
+    
+    try:
+        access_token = await spotify_service.get_valid_access_token(db, current_user.id)
+        
+        # Fetch data concurrently
+        import asyncio
+        
+        async def fetch_top_artists():
+            try:
+                response = await spotify_service._api_request(
+                    "GET", "/me/top/artists", access_token, params={"limit": 10, "time_range": "medium_term"}
+                )
+                return response.get("items", [])
+            except Exception as e:
+                logger.warning(f"Failed to fetch top artists: {e}")
+                return []
+        
+        async def fetch_top_tracks():
+            try:
+                response = await spotify_service._api_request(
+                    "GET", "/me/top/tracks", access_token, params={"limit": 10, "time_range": "medium_term"}
+                )
+                return response.get("items", [])
+            except Exception as e:
+                logger.warning(f"Failed to fetch top tracks: {e}")
+                return []
+        
+        async def fetch_recently_played():
+            try:
+                response = await spotify_service._api_request(
+                    "GET", "/me/player/recently-played", access_token, params={"limit": 10}
+                )
+                return response.get("items", [])
+            except Exception as e:
+                logger.warning(f"Failed to fetch recently played: {e}")
+                return []
+        
+        artists_data, tracks_data, recent_data = await asyncio.gather(
+            fetch_top_artists(),
+            fetch_top_tracks(),
+            fetch_recently_played()
+        )
+        
+        # Process top artists
+        top_artists = []
+        all_genres = []
+        for artist in artists_data:
+            image_url = artist.get("images", [{}])[0].get("url") if artist.get("images") else None
+            genres = artist.get("genres", [])
+            all_genres.extend(genres)
+            top_artists.append(TopArtist(
+                id=artist["id"],
+                name=artist["name"],
+                image_url=image_url,
+                genres=genres[:3],  # Top 3 genres per artist
+            ))
+        
+        # Get unique top genres by frequency
+        from collections import Counter
+        genre_counts = Counter(all_genres)
+        top_genres = [genre for genre, _ in genre_counts.most_common(10)]
+        
+        # Process top tracks
+        top_tracks = []
+        for track in tracks_data:
+            image_url = track.get("album", {}).get("images", [{}])[0].get("url") if track.get("album", {}).get("images") else None
+            top_tracks.append(TopTrack(
+                id=track["id"],
+                name=track["name"],
+                artist=", ".join([a["name"] for a in track.get("artists", [])]),
+                album=track.get("album", {}).get("name", ""),
+                image_url=image_url,
+            ))
+        
+        # Process recently played
+        recently_played = []
+        for item in recent_data:
+            track = item.get("track", {})
+            image_url = track.get("album", {}).get("images", [{}])[0].get("url") if track.get("album", {}).get("images") else None
+            recently_played.append(RecentlyPlayed(
+                track_name=track.get("name", ""),
+                artist_name=", ".join([a["name"] for a in track.get("artists", [])]),
+                played_at=item.get("played_at", ""),
+                image_url=image_url,
+            ))
+        
+        return UserMusicProfileResponse(
+            top_artists=top_artists,
+            top_tracks=top_tracks,
+            top_genres=top_genres,
+            recently_played=recently_played,
+        )
+        
+    except SpotifyAuthError as e:
+        logger.error("Spotify auth error fetching user profile", error=str(e))
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=str(e))
+    except Exception as e:
+        logger.error("Error fetching user music profile", error=str(e))
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Failed to fetch music profile")
+
+
+# ============================================================================
+# Save Track to Liked Songs
+# ============================================================================
+
+class SaveTrackRequest(BaseModel):
+    """Request to save a track to liked songs."""
+    track_id: str
+
+
+class SaveTrackResponse(BaseModel):
+    """Response for save track operation."""
+    success: bool
+    already_saved: bool = False
+    message: str
+
+
+@router.post("/tracks/save", response_model=SaveTrackResponse)
+async def save_track_to_library(
+    request: SaveTrackRequest,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+    spotify_service: SpotifyService = Depends(get_spotify_service),
+) -> SaveTrackResponse:
+    """
+    Save a track to the user's Liked Songs library.
+    
+    Gracefully handles the case where the track is already saved.
+    """
+    if not current_user.spotify_access_token:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Spotify account not connected. Please connect your Spotify account first.",
+        )
+    
+    try:
+        access_token = await spotify_service.get_valid_access_token(db, current_user.id)
+        
+        # First check if track is already saved
+        check_response = await spotify_service._api_request(
+            method="GET",
+            endpoint="/me/tracks/contains",
+            access_token=access_token,
+            params={"ids": request.track_id},
+        )
+        
+        if check_response and check_response[0]:
+            # Track is already saved
+            logger.info(
+                "Track already in liked songs",
+                user_id=str(current_user.id),
+                track_id=request.track_id,
+            )
+            return SaveTrackResponse(
+                success=True,
+                already_saved=True,
+                message="This song is already in your Liked Songs!",
+            )
+        
+        # Save the track
+        await spotify_service._api_request(
+            method="PUT",
+            endpoint="/me/tracks",
+            access_token=access_token,
+            params={"ids": request.track_id},
+        )
+        
+        logger.info(
+            "Track saved to liked songs",
+            user_id=str(current_user.id),
+            track_id=request.track_id,
+        )
+        
+        return SaveTrackResponse(
+            success=True,
+            already_saved=False,
+            message="Song added to your Liked Songs!",
+        )
+        
+    except SpotifyAuthError as e:
+        logger.error("Spotify auth error saving track", error=str(e))
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Spotify authentication failed. Please reconnect your account.",
+        )
+    except SpotifyError as e:
+        logger.error("Spotify error saving track", error=str(e))
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to save track: {str(e)}",
+        )
+

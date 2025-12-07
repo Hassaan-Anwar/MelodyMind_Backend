@@ -58,16 +58,18 @@ class Chat(Base):
         nullable=False,
     )
     
-    # Relationships
+    # Relationships - lazy="raise" prevents accidental N+1 queries
+    # Explicitly use selectinload() when you need relationships
     user: Mapped["User"] = relationship(
         "User",
         back_populates="chats",
+        lazy="raise",
     )
     messages: Mapped[List["Message"]] = relationship(
         "Message",
         back_populates="chat",
         cascade="all, delete-orphan",
-        lazy="selectin",
+        lazy="raise",  # Was "selectin" - caused cascade loading
         order_by="Message.created_at",
     )
     
@@ -124,11 +126,12 @@ class Message(Base):
     chat: Mapped["Chat"] = relationship(
         "Chat",
         back_populates="messages",
+        lazy="raise",
     )
     playlist: Mapped[Optional["Playlist"]] = relationship(
         "Playlist",
         back_populates="messages",
-        lazy="selectin",
+        lazy="raise",  # Was "selectin"
     )
     
     def __repr__(self) -> str:

@@ -46,17 +46,18 @@ class Playlist(Base):
         nullable=False,
     )
     
-    # Relationships
+    # Relationships - lazy="raise" prevents accidental N+1 queries
     songs: Mapped[List["PlaylistSong"]] = relationship(
         "PlaylistSong",
         back_populates="playlist",
         cascade="all, delete-orphan",
-        lazy="selectin",
+        lazy="raise",  # Was "selectin" - caused cascade loading
         order_by="PlaylistSong.position",
     )
     messages: Mapped[List["Message"]] = relationship(
         "Message",
         back_populates="playlist",
+        lazy="raise",
     )
     
     def __repr__(self) -> str:
@@ -113,6 +114,7 @@ class PlaylistSong(Base):
     playlist: Mapped["Playlist"] = relationship(
         "Playlist",
         back_populates="songs",
+        lazy="raise",
     )
     
     def __repr__(self) -> str:

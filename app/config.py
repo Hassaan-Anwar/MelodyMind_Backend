@@ -32,9 +32,9 @@ class Settings(BaseSettings):
     access_token_expire_minutes: int = 15
     refresh_token_expire_days: int = 7
     
-    # Google OAuth
-    google_client_id: str
-    google_client_secret: str
+    # Google OAuth (optional - not currently used)
+    google_client_id: str = ""
+    google_client_secret: str = ""
     
     # Pinecone
     pinecone_api_key: str
@@ -49,17 +49,19 @@ class Settings(BaseSettings):
     spotify_client_id: str
     spotify_client_secret: str
     
-    # Cloudinary Image Storage
-    cloudinary_cloud_name: str
-    cloudinary_api_key: str
-    cloudinary_api_secret: str
+    # Cloudinary Image Storage (optional - for image features)
+    cloudinary_cloud_name: str = ""
+    cloudinary_api_key: str = ""
+    cloudinary_api_secret: str = ""
     cloudinary_secure: bool = True
     
     # Image Processing
     max_image_size_mb: int = 10
     allowed_image_types: str = "image/jpeg,image/png,image/webp"
+    
+    # Spotify Redirect (will be ngrok URL when running locally)
     spotify_redirect_uri: str = "http://localhost:8000/api/spotify/auth/callback"
-    spotify_redirect_uri: str = "http://192.168.18.177:8000/api/spotify/auth/callback"
+    
     # Nomic
     nomic_api_key: str
     

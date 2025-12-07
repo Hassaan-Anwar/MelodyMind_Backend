@@ -14,9 +14,10 @@ settings = get_settings()
 # Create async engine for Supabase PostgreSQL
 # Pool settings optimized for serverless/connection pooling
 # statement_cache_size=0 required for PgBouncer (Supabase pooler)
+# echo=False to disable verbose SQL logging (massive performance impact on I/O)
 engine = create_async_engine(
     settings.database_url,
-    echo=settings.debug,
+    echo=False,  # Disabled for performance - SQL logging is expensive
     pool_pre_ping=True,
     pool_size=5,
     max_overflow=10,

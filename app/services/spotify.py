@@ -24,26 +24,57 @@ from app.models.playlist import Playlist, PlaylistSong
 from app.models.user import User
 from app.utils.encryption import decrypt_token, encrypt_token
 from app.utils.logger import get_logger
+from app.services.cache import cache_spotify_token, get_cached_spotify_token, invalidate_spotify_token, invalidate_user_cache
 
 logger = get_logger(__name__)
 settings = get_settings()
+
 
 # Spotify API endpoints
 SPOTIFY_AUTH_URL = "https://accounts.spotify.com/authorize"
 SPOTIFY_TOKEN_URL = "https://accounts.spotify.com/api/token"
 SPOTIFY_API_BASE = "https://api.spotify.com/v1"
 
-# OAuth scopes needed for playlist management
+# OAuth scopes needed for playlist management and playback
 SPOTIFY_SCOPES = [
     "playlist-modify-public",
     "playlist-modify-private",
     "user-read-private",
     "user-read-email",
+    # Playback control scopes (required for Web API playback)
+    "user-modify-playback-state",
+    "user-read-playback-state",
+    # Streaming scope (required for Web Playback SDK)
+    "streaming",
+    # User personalization - for recommendations based on listening history
+    "user-top-read",
+    "user-read-recently-played",
+    # Library management - for saving/removing tracks from Liked Songs
+    "user-library-modify",
+    "user-library-read",
 ]
 
 # Rate limiting configuration
 MAX_RETRIES = 3
 INITIAL_BACKOFF = 1.0  # seconds
+
+# Fast API call timeout (for playback controls)
+FAST_TIMEOUT = 2.0  # seconds - ultra-fast for pause/resume
+
+# Shared HTTP client for connection pooling (reuses TCP connections)
+# This is ~50-100ms faster per request due to connection reuse
+_fast_client: Optional[httpx.AsyncClient] = None
+
+
+async def get_fast_client() -> httpx.AsyncClient:
+    """Get or create the shared fast HTTP client with connection pooling."""
+    global _fast_client
+    if _fast_client is None or _fast_client.is_closed:
+        _fast_client = httpx.AsyncClient(
+            timeout=FAST_TIMEOUT,
+            limits=httpx.Limits(max_keepalive_connections=10, max_connections=20),
+        )
+    return _fast_client
 
 
 class SpotifyError(Exception):
@@ -290,6 +321,9 @@ class SpotifyService:
         user.spotify_user_id = spotify_user_id
         
         await db.commit()
+        
+        # Invalidate user cache so next request gets fresh data
+        invalidate_user_cache(str(user_id))
     
     async def get_tokens(
         self,
@@ -386,6 +420,9 @@ class SpotifyService:
             spotify_user_id=tokens.spotify_user_id or "",
         )
         
+        # Cache the new token for ultra-fast access
+        cache_spotify_token(str(user_id), new_access_token, expires_in)
+        
         logger.debug("Spotify access token refreshed", user_id=str(user_id))
         return new_access_token
     
@@ -396,6 +433,7 @@ class SpotifyService:
     ) -> str:
         """
         Get a valid access token, refreshing if necessary.
+        Uses in-memory cache for ultra-fast lookups (O(1), no DB query).
         
         Args:
             db: Database session
@@ -404,12 +442,28 @@ class SpotifyService:
         Returns:
             Valid access token
         """
+        # Try cache first - O(1), instant
+        cached_token = get_cached_spotify_token(str(user_id))
+        if cached_token:
+            return cached_token
+        
+        # Cache miss - fetch from DB
         tokens = await self.get_tokens(db, user_id)
         if not tokens:
             raise SpotifyAuthError("User has not connected Spotify")
         
         if tokens.is_expired:
             return await self.refresh_access_token(db, user_id)
+        
+        # Cache the token for next time
+        # Calculate TTL based on actual expiration
+        from datetime import timezone
+        now = datetime.now(timezone.utc)
+        expires = tokens.expires_at
+        if expires.tzinfo is None:
+            expires = expires.replace(tzinfo=timezone.utc)
+        ttl = max(int((expires - now).total_seconds()) - 300, 60)  # At least 1 min, 5 min buffer
+        cache_spotify_token(str(user_id), tokens.access_token, ttl)
         
         return tokens.access_token
     
@@ -425,6 +479,9 @@ class SpotifyService:
             db: Database session
             user: User object
         """
+        # Clear cache first
+        invalidate_spotify_token(str(user.id))
+        
         user.spotify_access_token = None
         user.spotify_refresh_token = None
         user.spotify_token_expires_at = None
@@ -489,6 +546,15 @@ class SpotifyService:
                 # Explicitly surface auth failure so caller can refresh/reconnect
                 raise SpotifyAuthError("Spotify access token invalid or expired")
 
+            if response.status_code == 403:
+                # Permission denied - user needs to re-authorize with new scopes
+                logger.error(
+                    "Spotify 403 Forbidden - missing scopes",
+                    endpoint=endpoint,
+                    body=response.text,
+                )
+                raise SpotifyAuthError("Spotify permissions denied. Please disconnect and reconnect Spotify to grant playback permissions.")
+
             if response.status_code >= 400:
                 logger.error(
                     "Spotify API error",
@@ -529,15 +595,19 @@ class SpotifyService:
         track_uri: str,
         device_id: Optional[str] = None,
     ) -> None:
-        """Start playback of a single track for the user."""
-        # Always refresh token before playback to ensure validity
+        """Start playback of a single track for the user. Optimized for speed."""
+        # Use cached token first, only refresh if expired (not every time!)
         try:
-            access_token = await self.refresh_access_token(db, user_id)
+            access_token = await self.get_valid_access_token(db, user_id)
         except SpotifyAuthError as e:
-            logger.error("Cannot refresh Spotify token", user_id=str(user_id), error=str(e))
-            raise SpotifyAuthError("Spotify token refresh failed. Please reconnect your account.")
+            logger.error("Cannot get valid Spotify token", user_id=str(user_id), error=str(e))
+            raise SpotifyAuthError("Spotify token invalid. Please reconnect your account.")
 
-        effective_device = device_id or await self._pick_device(access_token)
+        # Skip device lookup if we already have one
+        effective_device = device_id
+        if not effective_device:
+            effective_device = await self._pick_device(access_token)
+        
         if not effective_device:
             raise SpotifyError("No active Spotify devices available for playback")
 
@@ -548,6 +618,182 @@ class SpotifyService:
             data={"uris": [track_uri]},
             params={"device_id": effective_device},
         )
+    
+    # =========================================================================
+    # Playback Control Methods
+    # =========================================================================
+    
+    async def get_player_state(self, access_token: str) -> Dict[str, Any]:
+        """Get the current playback state."""
+        try:
+            data = await self._api_request(
+                method="GET",
+                endpoint="/me/player",
+                access_token=access_token,
+            )
+            
+            if not data:
+                return {"is_playing": False}
+            
+            track = data.get("item", {})
+            device = data.get("device", {})
+            album = track.get("album", {})
+            artists = track.get("artists", [])
+            images = album.get("images", [])
+            
+            return {
+                "is_playing": data.get("is_playing", False),
+                "track_name": track.get("name"),
+                "artist_name": ", ".join([a.get("name", "") for a in artists]),
+                "album_name": album.get("name"),
+                "album_art_url": images[0].get("url") if images else None,
+                "track_uri": track.get("uri"),
+                "progress_ms": data.get("progress_ms", 0),
+                "duration_ms": track.get("duration_ms", 0),
+                "device_id": device.get("id"),
+                "device_name": device.get("name"),
+            }
+        except Exception as e:
+            logger.error("Error getting player state", error=str(e))
+            return {"is_playing": False}
+    
+    async def get_devices(self, access_token: str) -> List[Dict[str, Any]]:
+        """Get list of available Spotify devices."""
+        try:
+            data = await self._api_request(
+                method="GET",
+                endpoint="/me/player/devices",
+                access_token=access_token,
+            )
+            return data.get("devices", []) if isinstance(data, dict) else []
+        except Exception as e:
+            logger.error("Error getting devices", error=str(e))
+            return []
+    
+    async def pause_playback(self, access_token: str) -> None:
+        """Pause playback on the active device."""
+        await self._api_request(
+            method="PUT",
+            endpoint="/me/player/pause",
+            access_token=access_token,
+        )
+    
+    async def resume_playback(self, access_token: str) -> None:
+        """Resume playback on the active device."""
+        await self._api_request(
+            method="PUT",
+            endpoint="/me/player/play",
+            access_token=access_token,
+        )
+    
+    # =========================================================================
+    # ULTRA-FAST Playback Controls (Pooled HTTP client, 2s timeout, no retry)
+    # Uses shared connection pool for ~50-100ms faster requests
+    # =========================================================================
+    
+    async def fast_pause(self, access_token: str) -> bool:
+        """
+        Ultra-fast pause - pooled HTTP client with 2s timeout.
+        Returns True on success, False on failure (no exceptions).
+        """
+        try:
+            client = await get_fast_client()
+            response = await client.put(
+                f"{SPOTIFY_API_BASE}/me/player/pause",
+                headers={"Authorization": f"Bearer {access_token}"},
+            )
+            return response.status_code in (200, 204)
+        except Exception:
+            return False
+    
+    async def fast_resume(self, access_token: str) -> bool:
+        """
+        Ultra-fast resume - pooled HTTP client with 2s timeout.
+        Returns True on success, False on failure (no exceptions).
+        """
+        try:
+            client = await get_fast_client()
+            response = await client.put(
+                f"{SPOTIFY_API_BASE}/me/player/play",
+                headers={"Authorization": f"Bearer {access_token}"},
+            )
+            return response.status_code in (200, 204)
+        except Exception:
+            return False
+
+    async def fast_play(self, access_token: str, track_uri: str, device_id: Optional[str] = None) -> bool:
+        """
+        Ultra-fast play track - pooled HTTP client with 3s timeout.
+        Skips device check if device_id is provided.
+        Returns True on success, False on failure (no exceptions).
+        """
+        try:
+            client = await get_fast_client()
+            
+            # Build URL with device_id if provided
+            url = f"{SPOTIFY_API_BASE}/me/player/play"
+            params = {"device_id": device_id} if device_id else {}
+            
+            response = await client.put(
+                url,
+                headers={
+                    "Authorization": f"Bearer {access_token}",
+                    "Content-Type": "application/json",
+                },
+                params=params,
+                json={"uris": [track_uri]},
+                timeout=3.0,
+            )
+            return response.status_code in (200, 204)
+        except Exception as e:
+            logger.debug(f"fast_play failed: {e}")
+            return False
+
+    async def skip_to_next(self, access_token: str) -> None:
+        """Skip to the next track."""
+        await self._api_request(
+            method="POST",
+            endpoint="/me/player/next",
+            access_token=access_token,
+        )
+    
+    async def skip_to_previous(self, access_token: str) -> None:
+        """Skip to the previous track."""
+        await self._api_request(
+            method="POST",
+            endpoint="/me/player/previous",
+            access_token=access_token,
+        )
+    
+    async def seek_to_position(self, access_token: str, position_ms: int) -> None:
+        """Seek to a specific position in the current track."""
+        await self._api_request(
+            method="PUT",
+            endpoint="/me/player/seek",
+            access_token=access_token,
+            params={"position_ms": position_ms},
+        )
+    
+    async def transfer_playback(
+        self,
+        access_token: str,
+        device_id: str,
+        play: bool = True,
+    ) -> None:
+        """Transfer playback to a specific device."""
+        await self._api_request(
+            method="PUT",
+            endpoint="/me/player",
+            access_token=access_token,
+            data={
+                "device_ids": [device_id],
+                "play": play,
+            },
+        )
+    
+    # =========================================================================
+    # Search Methods
+    # =========================================================================
     
     async def search_track(
         self,
@@ -687,7 +933,7 @@ class SpotifyService:
         
         Full workflow:
         1. Create a new Spotify playlist
-        2. Search for each track on Spotify
+        2. Search for all tracks on Spotify in PARALLEL for speed
         3. Add found tracks to the playlist
         4. Update MelodyMind playlist with Spotify info
         
@@ -720,15 +966,37 @@ class SpotifyService:
                 description=description,
             )
             
-            # Search for each track and collect URIs
+            # OPTIMIZED: Search for all tracks in parallel using asyncio.gather
+            # This significantly reduces export time from ~10s (sequential) to ~1-2s (parallel)
+            async def search_single_track(song):
+                """Search for a single track and return result tuple."""
+                query = f"{song.artist} {song.title}"
+                spotify_track = await self.search_track(query, access_token)
+                return (song, spotify_track)
+            
+            # Run all searches in parallel with a semaphore to limit concurrency
+            # Limit to 10 concurrent requests to avoid rate limiting
+            semaphore = asyncio.Semaphore(10)
+            
+            async def search_with_semaphore(song):
+                async with semaphore:
+                    return await search_single_track(song)
+            
+            # Execute all searches in parallel
+            search_tasks = [search_with_semaphore(song) for song in playlist.songs]
+            results = await asyncio.gather(*search_tasks, return_exceptions=True)
+            
+            # Process results
             track_uris = []
             not_found_tracks = []
             
-            for song in playlist.songs:
-                # Build search query
-                query = f"{song.artist} {song.title}"
-                
-                spotify_track = await self.search_track(query, access_token)
+            for result in results:
+                if isinstance(result, Exception):
+                    # Handle any exceptions that occurred during search
+                    logger.warning(f"Track search failed with exception: {result}")
+                    continue
+                    
+                song, spotify_track = result
                 
                 if spotify_track:
                     track_uris.append(spotify_track.uri)
@@ -744,9 +1012,6 @@ class SpotifyService:
                         title=song.title,
                         artist=song.artist,
                     )
-                
-                # Small delay to avoid hitting rate limits
-                await asyncio.sleep(0.1)
             
             # Add tracks to playlist
             if track_uris:

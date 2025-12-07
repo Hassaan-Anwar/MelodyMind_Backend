@@ -48,7 +48,7 @@ class RefreshToken(Base):
     )
     
     # Relationship
-    user = relationship("User", back_populates="refresh_tokens")
+    user = relationship("User", back_populates="refresh_tokens", lazy="raise")
     
     @property
     def is_valid(self) -> bool:
