@@ -73,6 +73,11 @@ class Settings(BaseSettings):
     
     # Web Search (optional)
     tavily_api_key: str = ""
+
+    # Stem Separation
+    stem_output_dir: str = "temp/stems"
+    demucs_model_name: str = "htdemucs_ft"
+    stem_job_timeout_hours: int = 1
     
     @property
     def cors_origins_list(self) -> List[str]:

@@ -49,6 +49,14 @@ numpy>=1.24.0
 pandas>=2.0.0
 tqdm>=4.65.0
 
+# Stem Separation (Demucs)
+demucs>=4.0.0
+torch>=2.0.0
+torchaudio>=2.0.0
+soundfile>=0.12.0
+librosa 
+lameenc>=1.7.0
+
 # Logging
 structlog==24.1.0
 

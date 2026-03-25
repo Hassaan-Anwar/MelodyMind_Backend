@@ -22,6 +22,7 @@ from app.routes.auth import router as auth_router
 from app.routes.chat import router as chat_router
 from app.routes.voice import router as voice_router
 from app.routes.spotify import router as spotify_router
+from app.routes.stem_separation import router as stem_router
 
 # Initialize logging
 setup_logging()
@@ -127,6 +128,7 @@ def create_app() -> FastAPI:
     app.include_router(chat_router)  # Already has /api/chats prefix
     app.include_router(voice_router)  # Already has /api/voice prefix
     app.include_router(spotify_router)  # Already has /api/spotify prefix
+    app.include_router(stem_router)  # Already has /api/stems prefix
     
     # Root endpoint
     @app.get("/")
