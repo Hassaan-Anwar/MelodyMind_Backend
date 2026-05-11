@@ -46,8 +46,17 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     
     # Initialize database tables (use migrations in production)
     if settings.is_development:
-        await init_db()
-        logger.info("Database tables initialized")
+        try:
+            await init_db()
+            logger.info("Database tables initialized")
+        except Exception as e:
+            logger.warning(
+                "Database initialization failed in development; continuing startup",
+                error=str(e),
+            )
+            logger.warning(
+                "DB-backed routes may fail until DATABASE_URL is fixed"
+            )
     
     yield
     

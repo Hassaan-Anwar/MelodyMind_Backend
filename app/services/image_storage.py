@@ -4,6 +4,7 @@ Image storage service using Cloudinary.
 Provides secure image upload, optimization, and URL generation
 for user-uploaded images in chat messages.
 """
+import asyncio
 import io
 import mimetypes
 from typing import Dict, Optional, Tuple
@@ -35,6 +36,10 @@ class ImageStorageService:
     MAX_WIDTH = 1920
     MAX_HEIGHT = 1080
     THUMBNAIL_SIZE = 300
+
+    # Retry settings for rate-limited uploads
+    MAX_UPLOAD_RETRIES = 3
+    RETRY_BASE_DELAY_SECONDS = 0.6
     
     def __init__(self):
         """Initialize Cloudinary configuration."""
@@ -143,46 +148,67 @@ class ImageStorageService:
             folder = f"melodymind/users/{user_id}"
             if chat_id:
                 folder += f"/chats/{chat_id}"
-            
+
             public_id_suffix = file.filename or "image"
             if "." in public_id_suffix:
                 public_id_suffix = public_id_suffix.rsplit(".", 1)[0]
-            
-            # Upload with transformations
-            upload_result = cloudinary.uploader.upload(
-                content,
-                folder=folder,
-                public_id=public_id_suffix,
-                unique_filename=True,
-                overwrite=False,
-                resource_type="image",
-                
-                # Image optimizations
-                quality=self.DEFAULT_QUALITY,
-                fetch_format="auto",
-                width=self.MAX_WIDTH,
-                height=self.MAX_HEIGHT,
-                crop="limit",
-                
-                # Generate eager transformations
-                eager=[
-                    {
-                        "width": self.THUMBNAIL_SIZE,
-                        "height": self.THUMBNAIL_SIZE,
-                        "crop": "fill",
-                        "quality": 70,
-                        "format": "webp"
-                    }
-                ],
-                eager_async=True,
-                
-                # Metadata
-                context={
-                    "user_id": str(user_id),
-                    "chat_id": str(chat_id) if chat_id else None,
-                    "upload_timestamp": str(int(__import__("time").time())),
-                }
-            )
+
+            upload_result = None
+            for attempt in range(1, self.MAX_UPLOAD_RETRIES + 1):
+                try:
+                    # Upload with transformations
+                    upload_result = cloudinary.uploader.upload(
+                        content,
+                        folder=folder,
+                        public_id=public_id_suffix,
+                        unique_filename=True,
+                        overwrite=False,
+                        resource_type="image",
+
+                        # Image optimizations
+                        quality=self.DEFAULT_QUALITY,
+                        fetch_format="auto",
+                        width=self.MAX_WIDTH,
+                        height=self.MAX_HEIGHT,
+                        crop="limit",
+
+                        # Generate eager transformations
+                        eager=[
+                            {
+                                "width": self.THUMBNAIL_SIZE,
+                                "height": self.THUMBNAIL_SIZE,
+                                "crop": "fill",
+                                "quality": 70,
+                                "format": "webp"
+                            }
+                        ],
+                        eager_async=True,
+
+                        # Metadata
+                        context={
+                            "user_id": str(user_id),
+                            "chat_id": str(chat_id) if chat_id else None,
+                            "upload_timestamp": str(int(__import__("time").time())),
+                        }
+                    )
+                    break
+                except Exception as e:
+                    error_text = str(e)
+                    is_rate_limited = "Too many concurrent requests" in error_text or "Slow down" in error_text
+                    if not is_rate_limited or attempt == self.MAX_UPLOAD_RETRIES:
+                        raise
+                    delay_seconds = self.RETRY_BASE_DELAY_SECONDS * (2 ** (attempt - 1))
+                    logger.warning(
+                        "Cloudinary rate limit hit, retrying upload",
+                        attempt=attempt,
+                        delay_seconds=delay_seconds,
+                        user_id=str(user_id),
+                        filename=file.filename,
+                    )
+                    await asyncio.sleep(delay_seconds)
+
+            if upload_result is None:
+                raise RuntimeError("Cloudinary upload did not return a result")
             
             # Extract URLs
             original_url = upload_result["secure_url"]
