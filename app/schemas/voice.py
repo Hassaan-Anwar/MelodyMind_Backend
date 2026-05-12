@@ -43,9 +43,9 @@ class ConversationPhaseEnum(str, Enum):
 class VoiceSessionCreate(BaseModel):
     """Request to create a new voice session."""
     
-    voice_persona: VoicePersona = Field(
-        default=VoicePersona.DEFAULT,
-        description="Voice persona to use for TTS"
+    voice_persona: Optional[VoicePersona] = Field(
+        default=None,
+        description="Voice persona to use for TTS. If not provided, will cycle through available personas."
     )
     metadata: Optional[Dict[str, Any]] = Field(
         default=None,

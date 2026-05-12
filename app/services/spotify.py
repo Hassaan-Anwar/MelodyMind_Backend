@@ -564,8 +564,13 @@ class SpotifyService:
                 )
                 raise SpotifyError(f"Spotify API error: {response.status_code}")
             
-            # Return empty dict for 204 No Content
-            if response.status_code == 204:
+            # Return empty dict for 204 No Content and other responses with empty body
+            # Spotify returns 202 Accepted (async) or 204 No Content for skip/pause/resume
+            if response.status_code in (202, 204):
+                return {}
+            
+            # Handle responses with empty or whitespace-only body
+            if not response.content or not response.content.strip():
                 return {}
             
             return response.json()

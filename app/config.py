@@ -44,6 +44,7 @@ class Settings(BaseSettings):
     # LLM Providers
     gemini_api_key: str
     groq_api_key: str
+    deepgram_api_key: str = ""
     
     # Spotify
     spotify_client_id: str

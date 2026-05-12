@@ -31,9 +31,9 @@ from app.utils.logger import get_logger
 
 logger = get_logger(__name__)
 
-# Maximum response length for voice (to keep responses under 20 seconds)
-MAX_VOICE_RESPONSE_WORDS = 50
-MAX_VOICE_RESPONSE_CHARS = 300
+# Maximum response length for voice (to keep responses under 30 seconds)
+MAX_VOICE_RESPONSE_WORDS = 80
+MAX_VOICE_RESPONSE_CHARS = 400
 
 
 class VoiceDJAgent:
@@ -144,14 +144,17 @@ class VoiceDJAgent:
         
         words = clean_response.split()
         if len(words) > MAX_VOICE_RESPONSE_WORDS:
-            # Find a good breaking point
+            # Find a good breaking point at a sentence boundary
             truncated = " ".join(words[:MAX_VOICE_RESPONSE_WORDS])
-            # Try to end at a sentence
+            
+            # Try to end at the last sentence boundary (. ! ?) instead of mid-sentence
             for punct in [".", "!", "?"]:
                 last_punct = truncated.rfind(punct)
-                if last_punct > len(truncated) * 0.7:  # At least 70% of content
+                if last_punct != -1:
                     truncated = truncated[:last_punct + 1]
-                    break
+                    return truncated
+            
+            # If no punctuation found, just return at word boundary
             return truncated
         
         return clean_response

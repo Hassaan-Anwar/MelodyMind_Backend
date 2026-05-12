@@ -122,7 +122,7 @@ class SpeechToTextService:
             try:
                 # Open the file for reading
                 with open(tmp_path, "rb") as audio_file:
-                    # Call GROQ Whisper API
+                    # Call GROQ Whisper API with text format response
                     transcription = await self._client.audio.transcriptions.create(
                         file=(f"audio{suffix}", audio_file),
                         model=self._model,
@@ -130,8 +130,19 @@ class SpeechToTextService:
                         response_format="text",
                     )
                 
-                # The response is the transcribed text
-                text = transcription.strip() if isinstance(transcription, str) else str(transcription).strip()
+                # Handle both string and object responses
+                # response_format="text" should return string, but handle gracefully
+                if isinstance(transcription, str):
+                    text = transcription.strip()
+                elif hasattr(transcription, 'text'):
+                    # If it's an object with .text attribute, use that
+                    text = transcription.text.strip() if transcription.text else ""
+                else:
+                    # Fallback: convert to string
+                    text = str(transcription).strip()
+                
+                if not text:
+                    raise SpeechToTextError("Transcription returned empty text")
                 
                 logger.debug(
                     "Audio transcribed successfully",
@@ -151,7 +162,7 @@ class SpeechToTextService:
         except SpeechToTextError:
             raise
         except Exception as e:
-            logger.error("Transcription failed", error=str(e), format=format)
+            logger.error("Transcription failed", error=str(e), format=format, error_type=type(e).__name__)
             raise SpeechToTextError(f"Failed to transcribe audio: {str(e)}")
     
     async def transcribe_stream(

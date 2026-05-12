@@ -66,7 +66,7 @@ IMPORTANT GUIDELINES:
 - For vague requests, create rich, descriptive queries that capture multiple possible interpretations
 
 Respond in valid JSON format only:
-{
+{{
     "primary_query": "descriptive musical search phrase",
     "alternative_queries": ["alternative 1", "alternative 2"],
     "mood": "detected mood or null",
@@ -76,7 +76,7 @@ Respond in valid JSON format only:
     "era": "decade like 80s, 90s, 2000s or null",
     "instrumentation": ["instrument1", "instrument2"] or null,
     "vocal_style": "male/female/mixed/instrumental or null"
-}
+}}
 
 USER REQUEST: {user_request}
 

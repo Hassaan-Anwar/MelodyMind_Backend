@@ -1,5 +1,5 @@
 """
-Text-to-Speech service with GROQ and Google Cloud TTS support.
+Text-to-Speech service with Deepgram and multi-provider fallback support.
 
 Provides audio synthesis capabilities for the voice mode pipeline.
 """
@@ -22,6 +22,7 @@ VOICE_PERSONAS = {
     "default": {
         "name": "Calm",
         "description": "Warm, balanced voice for general use",
+        "deepgram_voice": "aura-2-thalia-en",
         "groq_voice": "Arista-PlayAI",
         "google_voice": "en-US-Neural2-D",
         "elevenlabs_voice": "Rachel",
@@ -29,6 +30,7 @@ VOICE_PERSONAS = {
     "energetic": {
         "name": "Bright",
         "description": "Upbeat and present for higher energy",
+        "deepgram_voice": "aura-2-apollo-en",
         "groq_voice": "Fritz-PlayAI",
         "google_voice": "en-US-Neural2-J",
         "elevenlabs_voice": "Clyde",
@@ -36,6 +38,7 @@ VOICE_PERSONAS = {
     "soothing": {
         "name": "Soothing",
         "description": "Soft, gentle voice for support",
+        "deepgram_voice": "aura-2-arcas-en",
         "groq_voice": "Celeste-PlayAI",
         "google_voice": "en-US-Neural2-F",
         "elevenlabs_voice": "Bella",
@@ -43,6 +46,7 @@ VOICE_PERSONAS = {
     "friendly": {
         "name": "Friendly",
         "description": "Casual, conversational tone",
+        "deepgram_voice": "aura-2-orion-en",
         "groq_voice": "Chip-PlayAI",
         "google_voice": "en-US-Neural2-A",
         "elevenlabs_voice": "Sam",
@@ -59,18 +63,24 @@ class TextToSpeechService:
     """
     Service for converting text to speech.
     
-    Primary: GROQ PlayAI TTS
-    Fallback: Google Cloud TTS (if configured)
+    Primary: Deepgram Aura TTS
+    Fallbacks: GROQ PlayAI, Google Cloud, ElevenLabs, gTTS
     
     Returns audio as bytes in MP3 or WAV format.
     """
     
     def __init__(self):
         """Initialize the text-to-speech service."""
+        self._deepgram_api_key = settings.deepgram_api_key
         self._groq_client = None
         self._google_client = None
         self._elevenlabs_api_key = settings.elevenlabs_api_key if hasattr(settings, "elevenlabs_api_key") else None
         self._default_voice = "default"
+
+        if self._deepgram_api_key:
+            logger.info("Deepgram TTS configured")
+        else:
+            logger.debug("Deepgram TTS not configured")
         
         # Initialize GROQ client
         if settings.groq_api_key:
@@ -98,13 +108,25 @@ class TextToSpeechService:
     @property
     def is_available(self) -> bool:
         """Check if the service is available."""
-        return self._groq_client is not None or self._google_client is not None
+        return (
+            bool(self._deepgram_api_key)
+            or self._groq_client is not None
+            or self._google_client is not None
+            or bool(self._elevenlabs_api_key)
+        )
     
     @property
     def available_voices(self) -> List[Dict[str, str]]:
         """Get list of available voice personas."""
         return [
-            {"id": key, **{k: v for k, v in value.items() if k != "groq_voice" and k != "google_voice"}}
+            {
+                "id": key,
+                **{
+                    k: v
+                    for k, v in value.items()
+                    if k not in {"deepgram_voice", "groq_voice", "google_voice", "elevenlabs_voice"}
+                },
+            }
             for key, value in VOICE_PERSONAS.items()
         ]
     
@@ -141,7 +163,14 @@ class TextToSpeechService:
         # Get voice configuration
         voice_config = self._get_voice_config(voice)
         
-        # Try GROQ first
+        # Try Deepgram first
+        if self._deepgram_api_key:
+            try:
+                return await self._synthesize_deepgram(text, voice_config, output_format)
+            except Exception as e:
+                logger.warning("Deepgram TTS failed, trying GROQ", error=str(e))
+
+        # Fallback to GROQ
         if self._groq_client:
             try:
                 return await self._synthesize_groq(text, voice_config, output_format)
@@ -200,6 +229,54 @@ class TextToSpeechService:
             audio_size=len(audio_bytes),
         )
         
+        return audio_bytes
+
+    async def _synthesize_deepgram(
+        self,
+        text: str,
+        voice_config: Dict[str, str],
+        output_format: str,
+    ) -> bytes:
+        """Synthesize using Deepgram Aura TTS."""
+        if not self._deepgram_api_key:
+            raise TextToSpeechError("Deepgram API key not configured")
+
+        model = voice_config.get("deepgram_voice", "aura-2-thalia-en")
+        params = {"model": model}
+
+        if output_format == "mp3":
+            params["encoding"] = "mp3"
+        else:
+            params["encoding"] = "linear16"
+            params["container"] = "wav"
+
+        headers = {
+            "Authorization": f"Token {self._deepgram_api_key}",
+            "Content-Type": "application/json",
+        }
+
+        async with httpx.AsyncClient(timeout=30.0) as client:
+            response = await client.post(
+                "https://api.deepgram.com/v1/speak",
+                params=params,
+                headers=headers,
+                json={"text": text},
+            )
+
+            if response.status_code >= 400:
+                raise TextToSpeechError(
+                    f"Deepgram TTS error {response.status_code}: {response.text}"
+                )
+
+            audio_bytes = response.content
+
+        logger.debug(
+            "Deepgram TTS synthesis complete",
+            voice=model,
+            text_length=len(text),
+            audio_size=len(audio_bytes),
+        )
+
         return audio_bytes
     
     async def _synthesize_google(

@@ -180,10 +180,28 @@ async def start_voice_session(
         request = VoiceSessionCreate()
     
     try:
+        # Determine voice persona - cycle through if not specified
+        if request.voice_persona:
+            selected_persona = request.voice_persona.value
+        else:
+            # Get user's current session count to cycle through personas
+            user_session = await session_manager.get_user_session(current_user.id)
+            all_personas = [p.value for p in VoicePersona]
+            
+            # Use a combination of user ID hash and session count to cycle deterministically
+            persona_index = (hash(str(current_user.id)) + 
+                           (user_session.message_count if user_session else 0)) % len(all_personas)
+            selected_persona = all_personas[persona_index]
+            logger.info(
+                "Auto-selecting voice persona",
+                user_id=str(current_user.id),
+                persona=selected_persona,
+            )
+        
         # Create new session
         session = await session_manager.create_session(
             user_id=current_user.id,
-            voice_persona=request.voice_persona.value,
+            voice_persona=selected_persona,
         )
         
         # Generate greeting
