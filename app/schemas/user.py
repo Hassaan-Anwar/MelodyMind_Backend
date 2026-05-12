@@ -53,8 +53,8 @@ class UserResponse(BaseModel):
     google_id: Optional[str] = None
     spotify_user_id: Optional[str] = None
     has_spotify_connected: bool = False
-    created_at: datetime
-    updated_at: datetime
+    created_at: Optional[datetime] = None
+    updated_at: Optional[datetime] = None
     
     @field_validator("has_spotify_connected", mode="before")
     @classmethod

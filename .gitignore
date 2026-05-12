@@ -85,3 +85,5 @@ credentials/
 .local/
 
 .venv
+
+temp/
